@@ -6,17 +6,21 @@
 
 ackermann:
   cuboid:
-    flb: [0.50, 0.32, -0.32]
-    frb: [0.50, -0.32, -0.32]
+    # 实测 ackermann: raw lidar floor = -0.680 m, TF base->lidar = +0.384 m -> base_contact_height = 0.296 m
+    # 留约 80 mm 底盘离地间隙 -> 底面 z = -0.296 + 0.08 = -0.216 m；顶面 +0.55 m（距地约 0.85 m）
+    flb: [0.50, 0.32, -0.216]
+    frb: [0.50, -0.32, -0.216]
     flt: [0.50, 0.32, 0.55]
     frt: [0.50, -0.32, 0.55]
-    blb: [-0.38, 0.32, -0.32]
-    brb: [-0.38, -0.32, -0.32]
+    blb: [-0.38, 0.32, -0.216]
+    brb: [-0.38, -0.32, -0.216]
     blt: [-0.38, 0.32, 0.55]
     brt: [-0.38, -0.32, 0.55]
   perception_3d_global:
     inscribed_radius: 0.52
   grid_global_planner:
+    vehicle:
+      base_contact_height_m: 0.296
     graph_a_star:
       obstacle_penalty_distance_m: 1.6
       obstacle_penalty_weight: 2.0
@@ -29,6 +33,9 @@ ackermann:
   mppi:
     common:
       motion_model: "ackermann"
+      gpu_local_grid:
+        base_contact_height: 0.296
+        obstacle_min_height: 0.12
       departure_lateral_offset: 0.42
       vx_min: 0.05
       vx_max: 2.0
@@ -137,18 +144,21 @@ ackermann:
 
 diff_drive:
   cuboid:
-    # base_contact_height = 0.22 m, 底盘离地间隙 45 mm -> 底面 z = -0.22 + 0.045 = -0.175 m
-    flb: [0.39, 0.25, -0.175]
-    frb: [0.39, -0.25, -0.175]
+    # 实测 diff_drive: raw lidar floor = -0.4600 m, TF base->lidar = +0.3075 m -> base_contact_height = 0.1525 m
+    # 底盘离地间隙 45 mm -> 底面 z = -0.1525 + 0.045 = -0.1075 m；顶面 +0.55 m（距地约 0.70 m）
+    flb: [0.39, 0.25, -0.1075]
+    frb: [0.39, -0.25, -0.1075]
     flt: [0.39, 0.25, 0.55]
     frt: [0.39, -0.25, 0.55]
-    blb: [-0.39, 0.25, -0.175]
-    brb: [-0.39, -0.25, -0.175]
+    blb: [-0.39, 0.25, -0.1075]
+    brb: [-0.39, -0.25, -0.1075]
     blt: [-0.39, 0.25, 0.55]
     brt: [-0.39, -0.25, 0.55]
   perception_3d_global:
     inscribed_radius: 0.46
   grid_global_planner:
+    vehicle:
+      base_contact_height_m: 0.1525
     wheel_support:
       offline_planar_collision_radius_m: 0.465
   global_planner:
@@ -159,6 +169,7 @@ diff_drive:
     common:
       motion_model: "diff_drive"
       gpu_local_grid:
+        base_contact_height: 0.1525
         obstacle_min_height: 0.08
       departure_lateral_offset: 0.35
       vx_min: 0.0

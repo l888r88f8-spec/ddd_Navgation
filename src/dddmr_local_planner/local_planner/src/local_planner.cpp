@@ -1772,6 +1772,8 @@ dddmr_sys_core::PlannerState Local_Planner::prepareControllerContext(
     return dddmr_sys_core::ALL_TRAJECTORIES_FAIL;
   }
 
+  syncPoseAndOdomSnapshot();
+
   auto * stacked_perception = perception_3d_ros_ ? perception_3d_ros_->getStackedPerception() : nullptr;
   auto perception_shared_data = perception_3d_ros_ ? perception_3d_ros_->getSharedDataPtr() : nullptr;
 
@@ -3901,16 +3903,14 @@ void Local_Planner::parseCuboid(){
 
 void Local_Planner::cbOdom(const nav_msgs::msg::Odometry::SharedPtr msg)
 {
-  robot_state_ = *msg;
   // Account measured travel before any readiness/TF/preview early-return so
   // pauses, stop transitions, and failed readiness waits keep the real
   // episode budget. Repeated optimization retries consume no extra distance.
   updateMppiMeasuredTravelFromOdom(*msg);
-  if(!updateGlobalPose()){
-    got_odom_ = false;
-    return;
-  }
-  got_odom_ = true;
+  const bool tf_ok = updateGlobalPose();
+  std::lock_guard<std::mutex> lock(pose_odom_mutex_);
+  latest_robot_state_ = *msg;
+  latest_got_odom_ = tf_ok;
 }
 
 
@@ -3935,6 +3935,7 @@ double Local_Planner::getShortestAngleFromPose2RobotHeading(tf2::Transform m_pos
 }
 
 bool Local_Planner::isGoalHeadingAligned(){
+  syncPoseAndOdomSnapshot();
 
   if(global_plan_.empty()){
     return false;
@@ -3970,6 +3971,7 @@ bool Local_Planner::isGoalHeadingAligned(){
 }
 
 bool Local_Planner::isGoalReached(){
+  syncPoseAndOdomSnapshot();
   if(global_plan_.empty()){
     return false;
   }
@@ -4045,6 +4047,7 @@ void Local_Planner::setRoute(
   if(goal_changed){
     mppi_ackermann_reorientation_.reset();
   }
+  syncPoseAndOdomSnapshot();
   const MppiControl route_measured_speed{
     robot_state_.twist.twist.linear.x,
     robot_state_.twist.twist.angular.z};
@@ -4083,15 +4086,21 @@ double Local_Planner::getDistanceBTWPoseStamp(
 }
 
 bool Local_Planner::updateGlobalPose(){
+  geometry_msgs::msg::TransformStamped tf_msg;
   try
   {
-    trans_gbl2b_ = tf2Buffer_->lookupTransform(
+    tf_msg = tf2Buffer_->lookupTransform(
         global_frame_, robot_frame_, tf2::TimePointZero);
   }
   catch (tf2::TransformException& e)
   {
     RCLCPP_DEBUG(this->get_logger().get_child(name_), "%s: %s", name_.c_str(), e.what());
     return false;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(pose_odom_mutex_);
+    latest_trans_gbl2b_ = std::move(tf_msg);
   }
 
   if(debug_publish_robot_cuboid_ && pub_robot_cuboid_->get_subscription_count() > 0){
@@ -4103,8 +4112,16 @@ bool Local_Planner::updateGlobalPose(){
   return true;
 }
 
+void Local_Planner::syncPoseAndOdomSnapshot(){
+  std::lock_guard<std::mutex> lock(pose_odom_mutex_);
+  trans_gbl2b_ = latest_trans_gbl2b_;
+  robot_state_ = latest_robot_state_;
+  got_odom_ = latest_got_odom_;
+}
+
 geometry_msgs::msg::TransformStamped Local_Planner::getGlobalPose(){
-  return trans_gbl2b_;
+  std::lock_guard<std::mutex> lock(pose_odom_mutex_);
+  return latest_trans_gbl2b_;
 }
 
 bool Local_Planner::prunePlan(double forward_distance, double backward_distance){

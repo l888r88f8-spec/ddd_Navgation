@@ -2194,7 +2194,7 @@ VehicleCapabilityConfig::ComposeWheelContactOffsets() const noexcept
   if (!std::isfinite(wheelbase_m) || wheelbase_m <= 0.0 ||
     !std::isfinite(front_track_width_m) || front_track_width_m <= 0.0 ||
     !std::isfinite(rear_track_width_m) || rear_track_width_m <= 0.0 ||
-    !std::isfinite(base_contact_height_m) || base_contact_height_m <= 0.0)
+    !std::isfinite(base_contact_height_m) || base_contact_height_m < 0.0)
   {
     return offsets;
   }
@@ -2214,7 +2214,7 @@ bool VehicleCapabilityConfig::DeriveWheelContactOffsets(std::string * detail)
   const std::array<Point3, kWheelCount> offsets =
     ComposeWheelContactOffsets();
   if (!offsets[0].IsFinite() || offsets[0].x <= 0.0 ||
-    offsets[0].z >= 0.0)
+    offsets[0].z > 0.0)
   {
     if (detail != nullptr) {
       *detail = "wheelbase/tracks/base_contact_height are not valid for "
@@ -2245,12 +2245,12 @@ VehicleCapabilityConfig::ValidateGeometryAndThresholds(
     !std::isfinite(front_track_width_m) || front_track_width_m <= 0.0 ||
     !std::isfinite(rear_track_width_m) || rear_track_width_m <= 0.0 ||
     !std::isfinite(base_contact_height_m) ||
-    base_contact_height_m <= 0.0)
+    base_contact_height_m < 0.0)
   {
     return reject(
       VehicleConfigurationStatus::kInvalidGeometry,
-      "wheelbase/front/rear track/base_contact_height must be "
-      "finite and positive");
+      "wheelbase/front/rear track must be positive and base_contact_height "
+      "must be finite and non-negative");
   }
   for (std::size_t wheel = 0; wheel < kWheelCount; ++wheel) {
     if (!wheel_contact_offsets[wheel].IsFinite()) {

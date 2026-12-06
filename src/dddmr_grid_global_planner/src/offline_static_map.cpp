@@ -1361,8 +1361,6 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
       continuous.min_angular_coverage > 1.0 ||
       !std::isfinite(continuous.corner_association_tolerance_m) ||
       continuous.corner_association_tolerance_m <= 0.0 ||
-      continuous.corner_association_tolerance_m >
-      options.max_step_height_m + kEpsilon ||
       !std::isfinite(continuous.max_association_normal_rad) ||
       continuous.max_association_normal_rad <= 0.0 ||
       continuous.max_association_normal_rad >=

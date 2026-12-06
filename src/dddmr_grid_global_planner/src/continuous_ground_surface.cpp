@@ -400,9 +400,17 @@ bool BuildContinuousGroundSurface(
             options.regional_radius_m + kEpsilon)
           {
             region.push_back(index);
-            if (region.size() > 16U * options.max_region_points) {return false;}
+            if (region.size() >= 16U * options.max_region_points) {
+              break;
+            }
           }
         }
+        if (region.size() >= 16U * options.max_region_points) {
+          break;
+        }
+      }
+      if (region.size() >= 16U * options.max_region_points) {
+        break;
       }
     }
     if (region.size() < options.min_region_points) {continue;}
@@ -417,7 +425,8 @@ bool BuildContinuousGroundSurface(
     const auto layers = SeparateLayers(
       points, point_cells, region, centre, options,
       max_step_height_m);
-    const std::size_t first_output = cells->size();
+    std::vector<ContinuousSurfaceCell> cell_layers;
+    cell_layers.reserve(layers.size());
     for (const auto & layer : layers) {
       Refs refs, inliers;
       if (!SelectRefs(point_cells, layer, cell, cap, &refs)) {return false;}
@@ -488,14 +497,34 @@ bool BuildContinuousGroundSurface(
       for (auto & corner : output.shared_corners) {
         corner.z = PlaneHeight(output.plane, corner.x, corner.y);
       }
-      cells->push_back(std::move(output));
+      cell_layers.push_back(std::move(output));
+    }
+    if (cell_layers.size() > options.max_layers_per_cell) {
+      std::sort(
+        cell_layers.begin(), cell_layers.end(),
+        [](const ContinuousSurfaceCell & a, const ContinuousSurfaceCell & b) {
+          if (a.inferred != b.inferred) {return !a.inferred;}
+          if (a.own_cell_point_count != b.own_cell_point_count) {
+            return a.own_cell_point_count > b.own_cell_point_count;
+          }
+          if (a.inlier_indices.size() != b.inlier_indices.size()) {
+            return a.inlier_indices.size() > b.inlier_indices.size();
+          }
+          return a.center.z < b.center.z;
+        });
+      cell_layers.resize(options.max_layers_per_cell);
+    }
+    for (auto & layer_cell : cell_layers) {
+      const bool inferred = layer_cell.inferred;
+      cells->push_back(std::move(layer_cell));
       if (inferred) {
-        inferred_locations.insert(key); ++metrics->inferred_surfaces;
+        inferred_locations.insert(key);
+        ++metrics->inferred_surfaces;
       } else {
-        ++metrics->observed_surfaces; ++metrics->seed_layers;
+        ++metrics->observed_surfaces;
+        ++metrics->seed_layers;
       }
     }
-    if (cells->size() - first_output > options.max_layers_per_cell) {cells->clear(); return false;}
     if (inferred_locations.size() > options.max_inferred_cells) {cells->clear(); return false;}
   }
   metrics->inferred_cells = inferred_locations.size();

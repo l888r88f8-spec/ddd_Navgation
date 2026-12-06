@@ -191,6 +191,12 @@ class Local_Planner : public rclcpp::Node, public dddmr_sys_core::RouteTrackingC
       std::vector<geometry_msgs::msg::PoseStamped> global_plan_;
 
       /*store global pose*/
+      mutable std::mutex pose_odom_mutex_;
+      geometry_msgs::msg::TransformStamped latest_trans_gbl2b_;
+      nav_msgs::msg::Odometry latest_robot_state_;
+      bool latest_got_odom_{false};
+      void syncPoseAndOdomSnapshot();
+
       geometry_msgs::msg::TransformStamped trans_gbl2b_;
       
       /*Compute shortest between robot heading and given pose*/

@@ -1155,15 +1155,16 @@ void GridGlobalPlanner::LoadVehicleConfiguration()
     "vehicle.max_steer_inner_rad",
     0.3839724354387525);
 
-  // The three flat arrays represent the confirmed FL/FR/RL/RR contact offsets.
-  // Nested YAML arrays are not valid ROS parameter arrays, so the file uses one
-  // homogeneous array per axis.
+  // The three flat arrays represent optional explicit FL/FR/RL/RR contact
+  // offsets. When omitted, derive them automatically from wheelbase, track
+  // widths, and base_contact_height_m so per-vehicle geometry overrides never
+  // conflict with stale hardcoded defaults.
   const std::vector<double> contact_x = GetDoubleArrayParameter(
-    "vehicle.wheel_contacts_x_m", {0.275, 0.275, -0.275, -0.275});
+    "vehicle.wheel_contacts_x_m", {});
   const std::vector<double> contact_y = GetDoubleArrayParameter(
-    "vehicle.wheel_contacts_y_m", {0.26, -0.26, 0.26, -0.26});
+    "vehicle.wheel_contacts_y_m", {});
   const std::vector<double> contact_z = GetDoubleArrayParameter(
-    "vehicle.wheel_contacts_z_m", {-0.22, -0.22, -0.22, -0.22});
+    "vehicle.wheel_contacts_z_m", {});
   if (contact_x.size() == kWheelCount && contact_y.size() == kWheelCount &&
     contact_z.size() == kWheelCount)
   {
@@ -1176,6 +1177,21 @@ void GridGlobalPlanner::LoadVehicleConfiguration()
     if (!vehicle.DeriveWheelContactOffsets(&detail)) {
       throw std::runtime_error(
               "vehicle.wheel_contacts_* arrays are invalid: " + detail);
+    }
+    if (contact_x.size() == kWheelCount) {
+      for (std::size_t i = 0; i < kWheelCount; ++i) {
+        vehicle.wheel_contact_offsets[i].x = contact_x[i];
+      }
+    }
+    if (contact_y.size() == kWheelCount) {
+      for (std::size_t i = 0; i < kWheelCount; ++i) {
+        vehicle.wheel_contact_offsets[i].y = contact_y[i];
+      }
+    }
+    if (contact_z.size() == kWheelCount) {
+      for (std::size_t i = 0; i < kWheelCount; ++i) {
+        vehicle.wheel_contact_offsets[i].z = contact_z[i];
+      }
     }
   }
 
