@@ -150,6 +150,11 @@ class P2PMoveBase : public rclcpp::Node {
     p2p_move_base::RuntimeBudgetMonitor runtime_budget_monitor_;
     double min_replan_interval_sec_;
     bool runtime_budget_safety_stop_enabled_;
+    int route_request_max_retries_{4};
+    double route_request_retry_interval_sec_{1.5};
+    int route_request_retry_count_{0};
+    bool route_request_retry_waiting_{false};
+    rclcpp::Time route_request_retry_at_{0, 0, RCL_ROS_TIME};
     bool startRecoveryAction(const std::string & trigger_reason);
 
 

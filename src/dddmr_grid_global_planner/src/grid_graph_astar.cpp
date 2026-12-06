@@ -35,6 +35,8 @@ namespace
 
 constexpr double kInfinity = std::numeric_limits<double>::infinity();
 constexpr std::size_t kBudgetCheckInterval = 4096;
+constexpr double kStartSnapMaxRadiusM = 0.65;
+constexpr double kStartSnapMaxDeltaZM = 0.35;
 
 // Maps a shared budget status onto the terminal graph-search status.
 SearchStatus ToSearchStatus(BudgetTracker::Status status) noexcept
@@ -89,6 +91,71 @@ const TerrainNode * ResolveNode(
     {
       best = node;
       best_delta = delta;
+    }
+  }
+  return best;
+}
+
+// When a point-resolved start lies slightly inside a dynamic obstacle's
+// inflation clearance (e.g., after stopping near a newly observed obstacle
+// before replanning), snap it to the nearest supported and traversable fine
+// terrain node within a tight horizontal/vertical radius. Goals remain strict.
+const TerrainNode * ResolveNearestTraversableStart(
+  const TerrainSnapshot & terrain,
+  const ObstacleDistanceField & distance_field,
+  const TerrainNode & origin_node,
+  const Point3 & reference_point)
+{
+  const double resolution = terrain.resolution();
+  if (!(resolution > 0.0) || !std::isfinite(resolution)) {
+    return nullptr;
+  }
+  const std::int64_t cell_radius = static_cast<std::int64_t>(
+    std::ceil(kStartSnapMaxRadiusM / resolution));
+  const double max_radius_sq = kStartSnapMaxRadiusM * kStartSnapMaxRadiusM;
+  const double ref_x = reference_point.IsFinite() ?
+    reference_point.x : origin_node.representative.x;
+  const double ref_y = reference_point.IsFinite() ?
+    reference_point.y : origin_node.representative.y;
+  const double ref_z = origin_node.representative.z;
+
+  const TerrainNode * best = nullptr;
+  double best_xy_sq = kInfinity;
+  double best_dz = kInfinity;
+  for (std::int64_t dx = -cell_radius; dx <= cell_radius; ++dx) {
+    for (std::int64_t dy = -cell_radius; dy <= cell_radius; ++dy) {
+      const FineCellIndex cell{origin_node.cell.x + dx, origin_node.cell.y + dy};
+      const std::vector<TerrainNodeId> * ids = terrain.FindNodesInCell(cell);
+      if (ids == nullptr || ids->empty()) {
+        continue;
+      }
+      for (const TerrainNodeId id : *ids) {
+        const TerrainNode * candidate = terrain.FindNode(id);
+        if (candidate == nullptr || !candidate->IsSupported() ||
+          !distance_field.IsTraversable(candidate->id))
+        {
+          continue;
+        }
+        const double dz = std::abs(candidate->representative.z - ref_z);
+        if (dz > kStartSnapMaxDeltaZM) {
+          continue;
+        }
+        const double ox = candidate->representative.x - ref_x;
+        const double oy = candidate->representative.y - ref_y;
+        const double xy_sq = ox * ox + oy * oy;
+        if (xy_sq > max_radius_sq) {
+          continue;
+        }
+        if (xy_sq < best_xy_sq ||
+          (xy_sq == best_xy_sq && dz < best_dz) ||
+          (xy_sq == best_xy_sq && dz == best_dz &&
+          (best == nullptr || candidate->id < best->id)))
+        {
+          best = candidate;
+          best_xy_sq = xy_sq;
+          best_dz = dz;
+        }
+      }
     }
   }
   return best;
@@ -588,12 +655,22 @@ SearchResult GridGraphAStar::Search(
   }
   result.stats.obstacle_queries += 2;
   result.stats.map_queries += 2;
+  if ((!start->IsSupported() || !distance_field.IsTraversable(start->id)) &&
+    request.use_points && request.start_node == kInvalidTerrainNodeId)
+  {
+    if (const TerrainNode * snapped = ResolveNearestTraversableStart(
+        terrain, distance_field, *start, request.start_point))
+    {
+      start = snapped;
+    }
+  }
   if (!start->IsSupported() || !goal->IsSupported() ||
     !distance_field.IsTraversable(start->id) ||
     !distance_field.IsTraversable(goal->id))
   {
     result.status = SearchStatus::kNoRoute;
-    result.detail = "start or goal is not supported/clear";
+    result.detail = (!start->IsSupported() || !distance_field.IsTraversable(start->id)) ?
+      "start is not supported/clear" : "goal is not supported/clear";
     return finish();
   }
 

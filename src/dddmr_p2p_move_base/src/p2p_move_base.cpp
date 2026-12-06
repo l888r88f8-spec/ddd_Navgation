@@ -228,6 +228,8 @@ void P2PMoveBase::initial(
   this->declare_parameter("collision_confirm_cycles", rclcpp::ParameterValue(5));
   this->declare_parameter("blocked_confirm_time", rclcpp::ParameterValue(1.0));
   this->declare_parameter("min_replan_interval", rclcpp::ParameterValue(3.0));
+  this->declare_parameter("route_request_max_retries", rclcpp::ParameterValue(4));
+  this->declare_parameter("route_request_retry_interval", rclcpp::ParameterValue(1.5));
   this->declare_parameter("route_deviation_confirm_cycles", rclcpp::ParameterValue(10));
   this->declare_parameter("route_deviation_confirm_time", rclcpp::ParameterValue(1.0));
   this->declare_parameter("runtime_budget_safety_stop_enabled", rclcpp::ParameterValue(false));
@@ -248,6 +250,10 @@ void P2PMoveBase::initial(
   fault_config.control_failure_patience_sec = FSM_->controller_patience_;
   navigation_fault_policy_.setConfig(fault_config);
   min_replan_interval_sec_ = fault_config.min_replan_interval_sec;
+  route_request_max_retries_ = static_cast<int>(
+    std::max<int64_t>(0, this->get_parameter("route_request_max_retries").as_int()));
+  route_request_retry_interval_sec_ = std::max(
+    0.2, this->get_parameter("route_request_retry_interval").as_double());
 
   RuntimeBudgetMonitor::Config budget_config;
   budget_config.max_local_planning_time_ms =
@@ -610,6 +616,8 @@ void P2PMoveBase::executeCb(const std::shared_ptr<rclcpp_action::ServerGoalHandl
   route_manager_->resume();
   terminal_goal_reason_ = "goal failed";
   current_route_result_class_ = "unknown";
+  route_request_retry_count_ = 0;
+  route_request_retry_waiting_ = false;
   std::chrono::steady_clock::time_point next_recovery_cancel{};
 
   while(!shouldStopExecution()){
@@ -908,10 +916,48 @@ bool P2PMoveBase::executeCycle(const std::shared_ptr<rclcpp_action::ServerGoalHa
 
   if(FSM_->isPhase(FSM::NavigationPhase::kRoutePending)){
     if(syncRouteReferenceFromManager("route_pending")){
+      route_request_retry_count_ = 0;
+      route_request_retry_waiting_ = false;
       FSM_->last_valid_plan_ = clock_->now();
       FSM_->last_valid_control_ = clock_->now();
       reset_oscillation_watchdog();
       FSM_->setPhase(FSM::NavigationPhase::kRouteTracking, "route received");
+      return continue_cycle();
+    }
+
+    if(route_manager_->routeRequestFailed()){
+      publishZeroVelocity();
+      if(!route_request_retry_waiting_){
+        if(route_request_retry_count_ < route_request_max_retries_){
+          ++route_request_retry_count_;
+          route_request_retry_waiting_ = true;
+          route_request_retry_at_ =
+            clock_->now() + rclcpp::Duration::from_seconds(route_request_retry_interval_sec_);
+          RCLCPP_WARN(
+            this->get_logger(),
+            "route request failed for goal (%.2f, %.2f, %.2f); scheduling retry %d/%d in %.1fs",
+            FSM_->current_goal_.pose.position.x,
+            FSM_->current_goal_.pose.position.y,
+            FSM_->current_goal_.pose.position.z,
+            route_request_retry_count_,
+            route_request_max_retries_,
+            route_request_retry_interval_sec_);
+          return continue_cycle();
+        }
+        RCLCPP_WARN(
+          this->get_logger(),
+          "route request failed after %d retries for goal (%.2f, %.2f, %.2f)",
+          route_request_retry_count_,
+          FSM_->current_goal_.pose.position.x,
+          FSM_->current_goal_.pose.position.y,
+          FSM_->current_goal_.pose.position.z);
+        return start_recovery_or_abort("route_request_failed: planner returned no route after retries");
+      }
+      if(clock_->now() >= route_request_retry_at_){
+        route_request_retry_waiting_ = false;
+        FSM_->last_valid_plan_ = clock_->now();
+        FSM_->setPhase(FSM::NavigationPhase::kRouteRequest, "retry route request after failure");
+      }
       return continue_cycle();
     }
 

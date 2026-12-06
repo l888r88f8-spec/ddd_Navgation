@@ -139,6 +139,7 @@ public:
   void stop(const std::string & reason = "goal stopped");
   bool hasRoute();
   bool hasPlan(){return hasRoute();}
+  bool routeRequestFailed();
   void copyRoute(
     std::vector<geometry_msgs::msg::PoseStamped>& route,
     std::size_t * route_version = nullptr,

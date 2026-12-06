@@ -480,6 +480,7 @@ void P2PGlobalPlanManager::queryThread(){
     planner_route_request_diagnostics_.erase(request_id);
     is_planning_ = true;
     route_requested_for_goal_ = true;
+    route_request_failed_ = false;
     should_send_goal = true;
   }
 
@@ -668,7 +669,9 @@ void P2PGlobalPlanManager::global_planner_client_result_callback(
         route_source_label_.clear();
         route_result_class_.clear();
         route_requested_for_goal_ = false;
-        route_request_failed_ = result.code == rclcpp_action::ResultCode::ABORTED;
+        route_request_failed_ =
+          result.code == rclcpp_action::ResultCode::ABORTED ||
+          result.code == rclcpp_action::ResultCode::SUCCEEDED;
       }
 
       goal_seq = goal_seq_;
@@ -855,6 +858,11 @@ bool P2PGlobalPlanManager::hasRoute(){
   if(!is_planning_ && !active_path.poses.empty())
     return true;
   return false;
+}
+
+bool P2PGlobalPlanManager::routeRequestFailed(){
+  std::unique_lock<std::mutex> lock(access_);
+  return !is_planning_ && route_request_failed_;
 }
 
 void P2PGlobalPlanManager::copyRoute(
