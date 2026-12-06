@@ -149,9 +149,6 @@ diff_drive:
   perception_3d_global:
     inscribed_radius: 0.46
   grid_global_planner:
-    offline:
-      max_step_height_m: 0.045
-      max_slope_rad: 0.20
     wheel_support:
       offline_planar_collision_radius_m: 0.465
   global_planner:

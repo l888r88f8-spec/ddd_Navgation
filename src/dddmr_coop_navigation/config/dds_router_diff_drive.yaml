@@ -19,6 +19,7 @@ allowlist:
   - name: rt/diff_drive/best_trajectory_probe
   - name: rt/diff_drive/initialpose
   - name: rt/diff_drive/goal_pose_3d
+  - name: rt/diff_drive/navigation/planner_readiness
   - name: rt/diff_drive/p2p_move_base/_action/feedback
   - name: rt/diff_drive/p2p_move_base/_action/status
   - name: rt/diff_drive/coop/assist_command

@@ -19,6 +19,7 @@ allowlist:
   - name: rt/ackermann/best_trajectory_probe
   - name: rt/ackermann/initialpose
   - name: rt/ackermann/goal_pose_3d
+  - name: rt/ackermann/navigation/planner_readiness
   - name: rt/ackermann/p2p_move_base/_action/feedback
   - name: rt/ackermann/p2p_move_base/_action/status
   - name: rt/ackermann/coop/assist_command
