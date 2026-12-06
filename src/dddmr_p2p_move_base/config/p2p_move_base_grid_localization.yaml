@@ -71,8 +71,8 @@ grid_global_planner:
       roughness_penalty_weight: 10.0
       obstacle_penalty_distance_m: 1.0
       obstacle_penalty_weight: 0.8
-      boundary_penalty_distance_m: 0.8                                             # 同层实测支撑边界软惩罚影响距离（m）；0 显式关闭，负值/非有限值启动失败。
-      boundary_penalty_weight: 3.0                                                 # 同层实测边界软代价权重（无量纲）；按端点最大风险乘边长，仅软偏好不改可通行判定。
+      boundary_penalty_distance_m: 1.0                                             # 同层实测支撑边界软惩罚影响距离（m）；0 显式关闭，负值/非有限值启动失败。
+      boundary_penalty_weight: 15.0                                                # 同层实测边界软代价权重（无量纲）；加大权重避免沿无护栏坡道侧沿贴边走。
 
     hybrid_a_star:
       enable_graph_guided_fast_path: true                                        # Graph A* 引导的快速规划试验开关。
@@ -101,18 +101,18 @@ grid_global_planner:
       global_cloud_mode: false                                                   # false 使用地面点云；true 使用完整点云重建。
       use_global_as_static_obstacles: false                                      # false=GlobalMap 仅参与来源校验、不注入静态障碍（与测试栅格一致）；true=恢复 GlobalMap 静态障碍。
       resolution_m: 0.2                                                          # 栅格分辨率（m）；同步为规划器通用细层分辨率。
-      max_step_height_m: 0.1                                                     # 相邻地面单元允许的最大台阶（m）。
-      max_slope_rad: 0.6                                                         # 可通行地面坡度上限（rad）。
+      max_step_height_m: 0.05                                                    # 相邻地面单元允许的最大台阶（m）；4.5°坡单格爬升仅1.6cm，>5cm侧边跌落强制断开。
+      max_slope_rad: 0.22                                                        # 可通行地面坡度上限（rad，约12.6°）；既覆盖实测坡道（4.5°），又杜绝把坡道侧边跌落糊成25°+假斜坡。
       layer_gap_threshold_m: 0.2                                                 # 点云按高度分层的间隔阈值（m）。
       max_normal_angle_rad: 0.35                                                 # 相邻地面法线夹角上限（rad）。
       max_measurement_point_refs: 8000000                                        # 原始测量点引用预算，保留当前 8M 配置。
 
       continuous_ground:
         enabled: true                                                            # 启用连续地面重建及扫描线缺口填充。
-        regional_radius_m: 0.6                                                   # 区域拟合半径（m）；保留当前 0.6 m。
+        regional_radius_m: 0.4                                                   # 区域拟合半径（m）；0.4m 既能填补0.2m扫描线空洞，又不会跨越坡道侧边把高台与平地混拟合。
         max_gap_fill_m: 1.0                                                      # 允许推断的中心到支撑距离上限（m），受区域半径约束。
-        max_plane_rms_m: 0.15                                                    # 区域平面拟合 RMS 上限（m）。
-        max_inlier_residual_m: 0.18                                              # 拟合内点残差上限（m）。
+        max_plane_rms_m: 0.04                                                    # 区域平面拟合 RMS 上限（m）；避免把坡道侧边跌落与平地糊成假斜桥。
+        max_inlier_residual_m: 0.05                                              # 拟合内点残差上限（m）。
         min_region_confidence: 0.35                                              # 区域接受的最低置信度。
         min_angular_coverage: 0.35                                               # 区域支撑所需的最低角覆盖比例。
         min_region_points: 6                                                     # 区域拟合所需的最少真实点数。

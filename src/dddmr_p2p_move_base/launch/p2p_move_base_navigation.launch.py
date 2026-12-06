@@ -331,7 +331,13 @@ def generate_launch_description():
                     "'global_path' if '", active_namespace, "' else '/global_path'",
                 ]),
             )],
-            parameters=[active_localization_config, {'use_sim_time': use_sim}],
+            parameters=[
+                active_localization_config,
+                {
+                    'offline.cache_file': PathJoinSubstitution([map_path, 'GridMap.bin']),
+                    'use_sim_time': use_sim,
+                },
+            ],
         ),
         Node(
             package='p2p_move_base',

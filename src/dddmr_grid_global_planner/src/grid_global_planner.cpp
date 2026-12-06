@@ -23,12 +23,14 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
+#include "grid_global_planner/offline_static_map_io.h"
 #include "grid_global_planner/static_map_input.h"
 #include "grid_global_planner/terrain_visualization.h"
 #include "geometry_msgs/msg/point.hpp"
@@ -412,20 +414,59 @@ bool SmoothGraphAStarPath(
   const ObstacleDistanceField & distance_field,
   double base_contact_height_m,
   double min_clearance_m,
+  double max_step_height_m,
   std::vector<PathPose> & path)
 {
   if (path.size() < 4U) {
     return false;
   }
 
+  const double safe_step_z =
+    (std::isfinite(max_step_height_m) && max_step_height_m > 0.01) ?
+    max_step_height_m : 0.05;
+  const double snap_z_tol = std::max(0.06, safe_step_z * 1.5);
+
+  auto nodes_connected = [&](TerrainNodeId a_id, TerrainNodeId b_id) -> bool {
+      if (a_id == b_id) {
+        return true;
+      }
+      const auto * neighbors = terrain.ConnectedNeighbors(a_id);
+      if (neighbors == nullptr) {
+        return false;
+      }
+      if (std::find(neighbors->begin(), neighbors->end(), b_id) != neighbors->end()) {
+        return true;
+      }
+      // Allow a 2-hop connection across a corner step (e.g. 0.15m diagonal
+      // probe jumping across a 0.20m fine grid corner) only if both hops are
+      // valid connected terrain edges. Disconnected drop-off cliffs fail here.
+      for (const TerrainNodeId mid_id : *neighbors) {
+        const auto * mid_neighbors = terrain.ConnectedNeighbors(mid_id);
+        if (mid_neighbors != nullptr &&
+          std::find(mid_neighbors->begin(), mid_neighbors->end(), b_id) != mid_neighbors->end())
+        {
+          return true;
+        }
+      }
+      return false;
+    };
+
+  auto boundary_dist_of = [&](TerrainNodeId nid) -> double {
+      const double d = terrain.MeasuredSupportBoundaryDistanceM(nid);
+      return std::isfinite(d) ? d : 1.0e6;
+    };
+
   auto lookup_safe_point = [&](
-    const Point3 & ground_pt, double req_clearance,
+    const Point3 & ground_pt, double req_clearance, double min_boundary_m,
     Point3 & snapped, TerrainNodeId & node_id, double * out_dist = nullptr) -> bool
     {
       const TerrainNode * node = terrain.FindNodeForPoint(ground_pt);
-      if (!node || !distance_field.IsTraversable(node->id) ||
-        std::fabs(node->representative.z - ground_pt.z) > 0.25)
+      if (!node || !node->IsSupported() || !distance_field.IsTraversable(node->id) ||
+        std::fabs(node->representative.z - ground_pt.z) > snap_z_tol)
       {
+        return false;
+      }
+      if (min_boundary_m > 0.0 && boundary_dist_of(node->id) + 1.0e-4 < min_boundary_m) {
         return false;
       }
       const double d = distance_field.DistanceM(node->id);
@@ -441,10 +482,14 @@ bool SmoothGraphAStarPath(
     };
 
   auto is_segment_safe = [&](
-    const Point3 & a, const Point3 & b, double req_clearance) -> bool
+    const Point3 & a, TerrainNodeId a_nid,
+    const Point3 & b, TerrainNodeId b_nid,
+    double req_clearance, double min_boundary_m) -> bool
     {
       const double len = std::hypot(b.x - a.x, b.y - a.y);
       const int steps = std::max(1, static_cast<int>(std::ceil(len / 0.15)));
+      TerrainNodeId prev_nid = a_nid;
+      double prev_z = a.z;
       for (int s = 1; s < steps; ++s) {
         const double t = static_cast<double>(s) / static_cast<double>(steps);
         const Point3 probe{
@@ -453,9 +498,21 @@ bool SmoothGraphAStarPath(
           a.z + t * (b.z - a.z)};
         Point3 snapped;
         TerrainNodeId nid = 0U;
-        if (!lookup_safe_point(probe, req_clearance, snapped, nid)) {
+        if (!lookup_safe_point(probe, req_clearance, min_boundary_m, snapped, nid)) {
           return false;
         }
+        if (std::fabs(snapped.z - prev_z) > safe_step_z + 1.0e-4 ||
+          !nodes_connected(prev_nid, nid))
+        {
+          return false;
+        }
+        prev_nid = nid;
+        prev_z = snapped.z;
+      }
+      if (std::fabs(b.z - prev_z) > safe_step_z + 1.0e-4 ||
+        !nodes_connected(prev_nid, b_nid))
+      {
+        return false;
       }
       return true;
     };
@@ -491,10 +548,13 @@ bool SmoothGraphAStarPath(
   while (cur + 1U < path.size()) {
     Point3 p_cur = path[cur].position;
     p_cur.z -= base_contact_height_m;
+    const TerrainNodeId cur_nid = path[cur].support_nodes[0];
     const double d_cur = node_clearance(path[cur]);
+    const double bd_cur = boundary_dist_of(cur_nid);
     const std::size_t max_look = std::min(path.size() - 1U, cur + 12U);
     std::size_t best_next = cur + 1U;
     double best_req_clearance = std::min(min_clearance_m, std::min(d_cur, node_clearance(path[cur + 1U])));
+    double best_min_bd = std::min(0.60, std::min(bd_cur, boundary_dist_of(path[cur + 1U].support_nodes[0])));
 
     for (std::size_t j = max_look; j > cur + 1U; --j) {
       Point3 p_j = path[j].position;
@@ -502,10 +562,13 @@ bool SmoothGraphAStarPath(
       if (std::hypot(p_j.x - p_cur.x, p_j.y - p_cur.y) > 2.6) {
         continue;
       }
+      const TerrainNodeId j_nid = path[j].support_nodes[0];
       const double req = std::min(min_clearance_m, std::min(d_cur, node_clearance(path[j])));
-      if (is_segment_safe(p_cur, p_j, req)) {
+      const double min_bd = std::min(0.60, std::min(bd_cur, boundary_dist_of(j_nid)));
+      if (is_segment_safe(p_cur, cur_nid, p_j, j_nid, req, min_bd)) {
         best_next = j;
         best_req_clearance = req;
+        best_min_bd = min_bd;
         break;
       }
     }
@@ -523,7 +586,7 @@ bool SmoothGraphAStarPath(
       Point3 snapped;
       TerrainNodeId nid = 0U;
       double d = best_req_clearance;
-      if (lookup_safe_point(probe, best_req_clearance, snapped, nid, &d)) {
+      if (lookup_safe_point(probe, best_req_clearance, best_min_bd, snapped, nid, &d)) {
         push_point(snapped, nid, std::isfinite(d) ? d : min_clearance_m);
       }
     }
@@ -539,12 +602,13 @@ bool SmoothGraphAStarPath(
         0.25 * ground_pts[i - 1U].y + 0.50 * ground_pts[i].y + 0.25 * ground_pts[i + 1U].y,
         0.25 * ground_pts[i - 1U].z + 0.50 * ground_pts[i].z + 0.25 * ground_pts[i + 1U].z};
       const double req = std::min(min_clearance_m, clearances[i]);
+      const double min_bd = std::min(0.60, boundary_dist_of(node_ids[i]));
       Point3 snapped;
       TerrainNodeId nid = 0U;
       double d = req;
-      if (lookup_safe_point(cand, req, snapped, nid, &d) &&
-        is_segment_safe(ground_pts[i - 1U], snapped, req) &&
-        is_segment_safe(snapped, ground_pts[i + 1U], req))
+      if (lookup_safe_point(cand, req, min_bd, snapped, nid, &d) &&
+        is_segment_safe(ground_pts[i - 1U], node_ids[i - 1U], snapped, nid, req, min_bd) &&
+        is_segment_safe(snapped, nid, ground_pts[i + 1U], node_ids[i + 1U], req, min_bd))
       {
         ground_pts[i] = snapped;
         node_ids[i] = nid;
@@ -1630,6 +1694,9 @@ void GridGlobalPlanner::LoadOfflineConfiguration()
   // ROS-visible value is always the configured value, never a late default.
   offline.use_global_as_static_obstacles =
     GetBoolParameter("offline.use_global_as_static_obstacles", false);
+  offline.cache_file = GetStringParameter("offline.cache_file", "");
+  offline.auto_save_cache = GetBoolParameter("offline.auto_save_cache", true);
+  offline.verify_cache_config = GetBoolParameter("offline.verify_cache_config", true);
   if (!offline.enabled) {
     return;
   }
@@ -2262,33 +2329,154 @@ bool GridGlobalPlanner::BuildOfflineSnapshotFromClouds(
   // injection. Full-cloud mode keeps its existing classification path.
   const std::vector<Point3> & obstacle_points =
     UseGlobalAsStaticObstacles() ? global_points : no_obstacle_points;
+  const std::uint64_t cache_config_hash = ComputeOfflineGridConfigHash(
+    config_.offline.map,
+    config_.offline.global_cloud_mode,
+    UseGlobalAsStaticObstacles());
+  const double boundary_range_m =
+    (config_.search_backend == "graph_a_star") ?
+    config_.graph.boundary_penalty_distance_m :
+    config_.wheel.boundary_penalty_distance_m;
+  const double boundary_weight =
+    (config_.search_backend == "graph_a_star") ?
+    config_.graph.boundary_penalty_weight :
+    config_.wheel.boundary_penalty_weight;
+
+  auto sibling_mesh_path = [](const std::string & cache_path) -> std::string {
+      if (cache_path.empty()) {
+        return "";
+      }
+      const std::filesystem::path p(cache_path);
+      return (p.parent_path() / "GridMapMesh.wcb1").string();
+    };
+
   OfflineStaticMapResult result;
-  if (config_.offline.global_cloud_mode) {
-    RCLCPP_INFO(
-      get_logger(),
-      "offline global-surface build from latched clouds: global=%zu pts "
-      "ground_hint=%zu pts resolution=%.3f neighborhood=%.2f max_gap=%.2f "
-      "seed_tolerance=%.3f",
-      global_points.size(), ground_points.size(),
-      config_.offline.map.resolution,
-      config_.offline.map.neighborhood_radius_m,
-      config_.offline.map.max_sampling_gap_m,
-      config_.offline.map.global_ground_seed_tolerance_m);
-    result = BuildOfflineGlobalCloudMap(
-      global_points, ground_points, no_obstacle_points, config_.offline.map,
-      config_.global_frame);
-  } else {
-    RCLCPP_INFO(
-      get_logger(),
-      "offline legacy ground-only build from latched cloud: ground=%zu pts "
-      "static_obstacle=%zu pts resolution=%.3f neighborhood=%.2f max_gap=%.2f",
-      ground_points.size(), obstacle_points.size(),
-      config_.offline.map.resolution,
-      config_.offline.map.neighborhood_radius_m,
-      config_.offline.map.max_sampling_gap_m);
-    result = BuildOfflineStaticMap(
-      ground_points, obstacle_points, config_.offline.map,
-      config_.global_frame);
+  bool loaded_from_cache = false;
+  if (!config_.offline.cache_file.empty()) {
+    ObstacleDistanceOptions dist_opts;
+    dist_opts.truncation_distance_m = 2.0;
+    dist_opts.reject_unknown = false;
+    dist_opts.reject_prohibited = true;
+    const auto load_started = std::chrono::steady_clock::now();
+    OfflineGridMapLoadResult loaded = LoadOfflineGridMap(
+      config_.offline.cache_file,
+      dist_opts,
+      config_.offline.map.obstacle_tile_size_m,
+      cache_config_hash,
+      config_.offline.verify_cache_config);
+    const double load_ms = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - load_started).count();
+    if (loaded.ok && loaded.snapshot) {
+      loaded_from_cache = true;
+      result.status = OfflineStaticMapStatus::kOk;
+      result.detail = "loaded from offline cache";
+      result.snapshot = std::move(loaded.snapshot);
+      result.metrics.total_ms = load_ms;
+      if (const auto & terrain = result.snapshot->fine_terrain()) {
+        result.metrics.accepted_nodes = terrain->nodes().size();
+        result.metrics.connections = terrain->connections().size();
+        for (const auto & node : terrain->nodes()) {
+          if (node.IsSupported()) {
+            ++result.metrics.supported_nodes;
+          } else if (node.status == TerrainStatus::kProhibited) {
+            ++result.metrics.prohibited_nodes;
+          }
+        }
+      }
+      for (const auto & tile : result.snapshot->static_obstacles().tiles()) {
+        if (tile.second) {
+          result.metrics.obstacle_records += tile.second->attributes.size();
+        }
+      }
+      RCLCPP_INFO(
+        get_logger(),
+        "offline static map loaded from cache: path=%s nodes=%zu supported=%zu "
+        "connections=%zu obstacle_records=%zu load_ms=%.1f",
+        config_.offline.cache_file.c_str(),
+        result.metrics.accepted_nodes,
+        result.metrics.supported_nodes,
+        result.metrics.connections,
+        result.metrics.obstacle_records,
+        load_ms);
+      if (config_.offline.auto_save_cache) {
+        const std::string mesh_path = sibling_mesh_path(config_.offline.cache_file);
+        std::error_code mesh_ec;
+        if (!mesh_path.empty() && !std::filesystem::exists(mesh_path, mesh_ec)) {
+          std::string mesh_err;
+          if (!SaveTerrainWcb1Mesh(
+              mesh_path, *result.snapshot, boundary_range_m, boundary_weight, &mesh_err))
+          {
+            RCLCPP_WARN(
+              get_logger(), "failed to export sibling Web mesh %s: %s",
+              mesh_path.c_str(), mesh_err.c_str());
+          }
+        }
+      }
+    } else if (loaded.file_missing) {
+      RCLCPP_INFO(
+        get_logger(),
+        "offline grid cache not found (%s); building from point clouds",
+        config_.offline.cache_file.c_str());
+    } else {
+      RCLCPP_WARN(
+        get_logger(),
+        "offline grid cache skipped (%s): %s; rebuilding from point clouds",
+        config_.offline.cache_file.c_str(), loaded.detail.c_str());
+    }
+  }
+
+  if (!loaded_from_cache) {
+    if (config_.offline.global_cloud_mode) {
+      RCLCPP_INFO(
+        get_logger(),
+        "offline global-surface build from latched clouds: global=%zu pts "
+        "ground_hint=%zu pts resolution=%.3f neighborhood=%.2f max_gap=%.2f "
+        "seed_tolerance=%.3f",
+        global_points.size(), ground_points.size(),
+        config_.offline.map.resolution,
+        config_.offline.map.neighborhood_radius_m,
+        config_.offline.map.max_sampling_gap_m,
+        config_.offline.map.global_ground_seed_tolerance_m);
+      result = BuildOfflineGlobalCloudMap(
+        global_points, ground_points, no_obstacle_points, config_.offline.map,
+        config_.global_frame);
+    } else {
+      RCLCPP_INFO(
+        get_logger(),
+        "offline legacy ground-only build from latched cloud: ground=%zu pts "
+        "static_obstacle=%zu pts resolution=%.3f neighborhood=%.2f max_gap=%.2f",
+        ground_points.size(), obstacle_points.size(),
+        config_.offline.map.resolution,
+        config_.offline.map.neighborhood_radius_m,
+        config_.offline.map.max_sampling_gap_m);
+      result = BuildOfflineStaticMap(
+        ground_points, obstacle_points, config_.offline.map,
+        config_.global_frame);
+    }
+    if (result.ok() && config_.offline.auto_save_cache && !config_.offline.cache_file.empty()) {
+      std::string save_err;
+      if (SaveOfflineGridMap(
+          config_.offline.cache_file, *result.snapshot, cache_config_hash, &save_err))
+      {
+        RCLCPP_INFO(
+          get_logger(), "saved offline grid map cache: %s",
+          config_.offline.cache_file.c_str());
+        const std::string mesh_path = sibling_mesh_path(config_.offline.cache_file);
+        std::string mesh_err;
+        if (!mesh_path.empty() &&
+          !SaveTerrainWcb1Mesh(
+            mesh_path, *result.snapshot, boundary_range_m, boundary_weight, &mesh_err))
+        {
+          RCLCPP_WARN(
+            get_logger(), "failed to export Web mesh %s: %s",
+            mesh_path.c_str(), mesh_err.c_str());
+        }
+      } else {
+        RCLCPP_WARN(
+          get_logger(), "failed to save offline grid map cache %s: %s",
+          config_.offline.cache_file.c_str(), save_err.c_str());
+      }
+    }
   }
   if (!result.ok()) {
     RCLCPP_ERROR(
@@ -5019,6 +5207,7 @@ void GridGlobalPlanner::RunPlanningJob(const PlanningJob & job)
           *validation.snapshot->distance_field(),
           config_.vehicle.base_contact_height_m,
           std::max(0.20, config_.wheel.offline_planar_collision_radius_m + 0.15),
+          config_.offline.map.max_step_height_m,
           validation.path))
       {
         search.stages.push_back("graph_a_star_corner_smooth");

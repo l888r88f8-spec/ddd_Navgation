@@ -156,6 +156,12 @@ private:
       // may still be required for live scene source identity, independent of
       // this obstacle-injection switch. true restores the legacy behavior.
       bool use_global_as_static_obstacles{false};
+      // Optional pre-generated offline binary grid map path (e.g. GridMap.bin).
+      // When present and matching the configured offline parameters, the
+      // planner loads it directly instead of rebuilding from point clouds.
+      std::string cache_file;
+      bool auto_save_cache{true};
+      bool verify_cache_config{true};
       OfflineStaticMapOptions map;
     } offline;
 

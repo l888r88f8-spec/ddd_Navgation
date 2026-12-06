@@ -58,6 +58,7 @@ set(GRID_CORE_SOURCES
   src/obstacle_tile.cpp
   src/offline_geometry.cpp
   src/offline_static_map.cpp
+  src/offline_static_map_io.cpp
   src/offline_surface_evidence.cpp
   src/path_validator.cpp
   src/plan_commit_delivery.cpp
@@ -194,6 +195,18 @@ if(NOT GRID_STANDALONE)
       grid_terrain_core)
   ament_target_dependencies(grid_global_planner_perception_node
     ${GRID_ROS_DEPENDENCIES})
+
+  # Standalone offline Grid map pre-generator (PCD -> GridMap.bin + GridMapMesh.wcb1).
+  add_executable(build_offline_grid_map
+    src/build_offline_grid_map.cpp)
+  target_include_directories(build_offline_grid_map PRIVATE
+    ${PCL_INCLUDE_DIRS})
+  target_link_libraries(
+    build_offline_grid_map
+    PRIVATE
+      grid_terrain_core
+      ${PCL_LIBRARIES}
+      Threads::Threads)
 endif()
 
 set(grid_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/dddmr_grid_global_planner")
@@ -372,6 +385,7 @@ if(NOT GRID_STANDALONE)
   install(TARGETS
     grid_global_planner_node
     grid_global_planner_perception_node
+    build_offline_grid_map
     RUNTIME DESTINATION lib/${PROJECT_NAME})
   install(DIRECTORY include/ DESTINATION include)
   install(PROGRAMS scripts/rviz_goal_bridge.py
