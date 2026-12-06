@@ -126,6 +126,11 @@ namespace grid_global_planner
     double ground_duplicate_tolerance_m {0.08};
     double obstacle_blocking_height_m {1.00};
     double obstacle_association_radius_m {0.25};
+    // Minimum supporting obstacle points and vertical height span per terrain
+    // node for offline static obstacle points (filters isolated single-scan
+    // floating streaks in GlobalMap.pcd while preserving solid walls/pillars).
+    std::size_t min_static_obstacle_points_per_node {1};
+    double min_static_obstacle_z_span_m {0.0};
 
     // Tile policy for the node-keyed static obstacle layer.
     double obstacle_tile_size_m {3.2};

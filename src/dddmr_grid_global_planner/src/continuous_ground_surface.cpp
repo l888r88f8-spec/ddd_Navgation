@@ -427,77 +427,133 @@ bool BuildContinuousGroundSurface(
       max_step_height_m);
     std::vector<ContinuousSurfaceCell> cell_layers;
     cell_layers.reserve(layers.size());
+    const auto try_emit_layer = [&](const Refs & candidate_layer) -> bool {
+        Refs refs, inliers;
+        if (!SelectRefs(point_cells, candidate_layer, cell, cap, &refs)) {return false;}
+        if (refs.size() < options.min_region_points) {return false;}
+        Fit fit;
+        if (!RegionalFit(points, refs, options, &fit, &inliers) ||
+          std::atan(std::hypot(fit.a, fit.b)) > max_slope_rad + kEpsilon)
+        {
+          return false;
+        }
+        std::size_t own_count = 0;
+        std::set<Key> support_cells;
+        double nearest = std::numeric_limits<double>::infinity();
+        unsigned int sectors = 0;
+        for (const auto index : refs) {
+          own_count += KeyOf(point_cells[index]) == key;
+        }
+        for (const auto index : inliers) {
+          support_cells.insert(KeyOf(point_cells[index]));
+          const double dx = points[index].x - centre.x, dy = points[index].y - centre.y;
+          nearest = std::min(nearest, std::hypot(dx, dy));
+          const double angle = std::atan2(dy, dx) + 3.14159265358979323846;
+          sectors |= 1U << std::min(
+            7U,
+            static_cast<unsigned int>(angle * 8.0 / 6.28318530717958647692));
+        }
+        std::size_t covered = 0;
+        for (unsigned int bit = 0; bit < 8U; ++bit) {
+          covered += (sectors >> bit) & 1U;
+        }
+        const double coverage = covered / 8.0;
+        const double confidence = static_cast<double>(inliers.size()) / refs.size() *
+          (1.0 - 0.5 * fit.rms / options.max_plane_rms_m);
+        if (support_cells.size() > options.max_candidate_seeds ||
+          confidence < options.min_region_confidence || coverage < options.min_angular_coverage)
+        {
+          return false;
+        }
+        const bool inferred = own_count == 0U;
+        if (inferred && (support_cells.size() < 2U ||
+          nearest > options.max_gap_fill_m + kEpsilon || !InsideHull(points, inliers, centre)))
+        {
+          ++metrics->rejected_exterior;
+          return false;
+        }
+        ContinuousSurfaceCell output;
+        output.cell = cell;
+        output.center = centre;
+        output.center.z = FitHeight(fit, centre.x, centre.y);
+        output.plane.valid = true;
+        output.plane.centroid = fit.centroid;
+        output.plane.normal = fit.normal;
+        output.plane.offset = fit.normal.x * fit.centroid.x +
+          fit.normal.y * fit.centroid.y + fit.normal.z * fit.centroid.z;
+        output.plane.rms_residual = fit.rms;
+        output.plane.inlier_count = inliers.size();
+        output.plane.sample_count = refs.size();
+        output.point_indices = std::move(refs);
+        output.inlier_indices = std::move(inliers);
+        output.inferred = inferred;
+        output.confidence = confidence;
+        output.regional_support_cells = support_cells.size();
+        output.own_cell_point_count = own_count;
+        const double x0 = origin_x + cell.x * resolution, y0 = origin_y + cell.y * resolution;
+        const double x1 = origin_x + (cell.x + 1) * resolution,
+          y1 = origin_y + (cell.y + 1) * resolution;
+        output.shared_corners =
+        {Point3{x0, y0, 0}, Point3{x1, y0, 0}, Point3{x1, y1, 0}, Point3{x0, y1, 0}};
+        for (auto & corner : output.shared_corners) {
+          corner.z = PlaneHeight(output.plane, corner.x, corner.y);
+        }
+        cell_layers.push_back(std::move(output));
+        return true;
+      };
+
     for (const auto & layer : layers) {
-      Refs refs, inliers;
-      if (!SelectRefs(point_cells, layer, cell, cap, &refs)) {return false;}
-      if (refs.size() < options.min_region_points) {continue;}
-      Fit fit;
-      if (!RegionalFit(points, refs, options, &fit, &inliers) ||
-        std::atan(std::hypot(fit.a, fit.b)) > max_slope_rad + kEpsilon)
-      {
-        ++metrics->rejected_confidence; continue;
+      if (!try_emit_layer(layer)) {
+        ++metrics->rejected_confidence;
       }
-      std::size_t own_count = 0;
-      std::set<Key> support_cells;
-      double nearest = std::numeric_limits<double>::infinity();
-      unsigned int sectors = 0;
-      for (const auto index : refs) {
-        own_count += KeyOf(point_cells[index]) == key;
+    }
+    // Cliff-edge / overhang recovery: when a cell has its own measured ground
+    // points whose height cluster was not reconstructed because the 0.6 m
+    // regional neighbourhood straddled an adjacent drop-off (e.g. ramp edge +
+    // lower floor), filter neighbours by the physical slope cone around each
+    // uncovered own-cell height cluster so valid edge cells survive cleanly
+    // while keeping the geometric discontinuity sharp.
+    if (own != observed.end() && !own->second.empty()) {
+      std::vector<double> own_zs;
+      own_zs.reserve(own->second.size());
+      for (const auto idx : own->second) {
+        own_zs.push_back(points[idx].z);
       }
-      for (const auto index : inliers) {
-        support_cells.insert(KeyOf(point_cells[index]));
-        const double dx = points[index].x - centre.x, dy = points[index].y - centre.y;
-        nearest = std::min(nearest, std::hypot(dx, dy));
-        const double angle = std::atan2(dy, dx) + 3.14159265358979323846;
-        sectors |= 1U << std::min(
-          7U,
-          static_cast<unsigned int>(angle * 8.0 / 6.28318530717958647692));
+      std::sort(own_zs.begin(), own_zs.end());
+      std::vector<double> seed_zs;
+      const double cluster_gap = std::max(0.12, 2.0 * max_step_height_m);
+      std::size_t start = 0;
+      for (std::size_t i = 1; i <= own_zs.size(); ++i) {
+        if (i == own_zs.size() || own_zs[i] - own_zs[i - 1U] > cluster_gap) {
+          seed_zs.push_back(own_zs[start + (i - start) / 2U]);
+          start = i;
+        }
       }
-      std::size_t covered = 0;
-      for (unsigned int bit = 0; bit < 8U; ++bit) {
-        covered += (sectors >> bit) & 1U;
+      const double tan_slope = std::tan(max_slope_rad);
+      for (const double seed_z : seed_zs) {
+        bool already_covered = false;
+        for (const auto & existing : cell_layers) {
+          if (std::abs(existing.center.z - seed_z) <= cluster_gap) {
+            already_covered = true;
+            break;
+          }
+        }
+        if (already_covered) {
+          continue;
+        }
+        Refs gated;
+        gated.reserve(region.size());
+        for (const auto idx : region) {
+          const double d = std::hypot(points[idx].x - centre.x, points[idx].y - centre.y);
+          const double z_tol = max_step_height_m + d * tan_slope;
+          if (std::abs(points[idx].z - seed_z) <= z_tol) {
+            gated.push_back(idx);
+          }
+        }
+        if (gated.size() >= options.min_region_points) {
+          (void)try_emit_layer(gated);
+        }
       }
-      const double coverage = covered / 8.0;
-      const double confidence = static_cast<double>(inliers.size()) / refs.size() *
-        (1.0 - 0.5 * fit.rms / options.max_plane_rms_m);
-      if (support_cells.size() > options.max_candidate_seeds ||
-        confidence < options.min_region_confidence || coverage < options.min_angular_coverage)
-      {
-        ++metrics->rejected_confidence; continue;
-      }
-      const bool inferred = own_count == 0U;
-      if (inferred && (support_cells.size() < 2U ||
-        nearest > options.max_gap_fill_m + kEpsilon || !InsideHull(points, inliers, centre)))
-      {
-        ++metrics->rejected_exterior; continue;
-      }
-      ContinuousSurfaceCell output;
-      output.cell = cell;
-      output.center = centre;
-      output.center.z = FitHeight(fit, centre.x, centre.y);
-      output.plane.valid = true;
-      output.plane.centroid = fit.centroid;
-      output.plane.normal = fit.normal;
-      output.plane.offset = fit.normal.x * fit.centroid.x +
-        fit.normal.y * fit.centroid.y + fit.normal.z * fit.centroid.z;
-      output.plane.rms_residual = fit.rms;
-      output.plane.inlier_count = inliers.size();
-      output.plane.sample_count = refs.size();
-      output.point_indices = std::move(refs);
-      output.inlier_indices = std::move(inliers);
-      output.inferred = inferred;
-      output.confidence = confidence;
-      output.regional_support_cells = support_cells.size();
-      output.own_cell_point_count = own_count;
-      const double x0 = origin_x + cell.x * resolution, y0 = origin_y + cell.y * resolution;
-      const double x1 = origin_x + (cell.x + 1) * resolution,
-        y1 = origin_y + (cell.y + 1) * resolution;
-      output.shared_corners =
-      {Point3{x0, y0, 0}, Point3{x1, y0, 0}, Point3{x1, y1, 0}, Point3{x0, y1, 0}};
-      for (auto & corner : output.shared_corners) {
-        corner.z = PlaneHeight(output.plane, corner.x, corner.y);
-      }
-      cell_layers.push_back(std::move(output));
     }
     if (cell_layers.size() > options.max_layers_per_cell) {
       std::sort(

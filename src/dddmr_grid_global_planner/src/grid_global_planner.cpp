@@ -1746,6 +1746,11 @@ void GridGlobalPlanner::LoadOfflineConfiguration()
     GetDoubleParameter("offline.obstacle_blocking_height_m", 1.00);
   map.obstacle_association_radius_m =
     GetDoubleParameter("offline.obstacle_association_radius_m", 0.25);
+  map.min_static_obstacle_points_per_node = static_cast<std::size_t>(
+    std::max<std::int64_t>(
+      1, GetIntParameter("offline.min_static_obstacle_points_per_node", 1)));
+  map.min_static_obstacle_z_span_m =
+    GetDoubleParameter("offline.min_static_obstacle_z_span_m", 0.0);
   map.obstacle_tile_size_m =
     GetDoubleParameter("offline.obstacle_tile_size_m", 3.2);
   map.global_ground_seed_tolerance_m = GetDoubleParameter(

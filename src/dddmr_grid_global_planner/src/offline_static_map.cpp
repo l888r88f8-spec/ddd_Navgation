@@ -3035,6 +3035,15 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
       record.observation_stamp_ns = 0;
       record.received_steady_ns = 0;
     };
+  struct PendingStaticObstacle
+  {
+    std::size_t count{0};
+    double z_min{std::numeric_limits<double>::infinity()};
+    double z_max{-std::numeric_limits<double>::infinity()};
+    const TerrainNode * node{nullptr};
+  };
+  std::unordered_map<TerrainNodeId, PendingStaticObstacle> pending_static_obs;
+
   // Applies the existing duplicate/blocking-height policy to one concrete
   // supported surface. This remains the exact policy for explicit obstacles.
   const auto mark_point_for_node = [&](const TerrainNode & node,
@@ -3058,7 +3067,11 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
         ++result.metrics.ignored_overhead_obstacles;
         return;
       }
-      mark_occupied_node(node);
+      PendingStaticObstacle & entry = pending_static_obs[node.id];
+      entry.node = &node;
+      ++entry.count;
+      entry.z_min = std::min(entry.z_min, point.z);
+      entry.z_max = std::max(entry.z_max, point.z);
     };
   const auto associate_point = [&](const Point3 & point) {
       if (!point.IsFinite()) {
@@ -3190,6 +3203,18 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
   }
   for (const Point3 & point : obstacle_points) {
     associate_point(point);
+  }
+  for (const auto & item : pending_static_obs) {
+    const PendingStaticObstacle & entry = item.second;
+    if (entry.node == nullptr) {
+      continue;
+    }
+    const double z_span = entry.z_max - entry.z_min;
+    if (entry.count >= options.min_static_obstacle_points_per_node &&
+      z_span + kEpsilon >= options.min_static_obstacle_z_span_m)
+    {
+      mark_occupied_node(*entry.node);
+    }
   }
   // Give every supported node an explicit record in the offline static-map
   // model. A node without an assigned obstacle point is "clear at this 2.5-D

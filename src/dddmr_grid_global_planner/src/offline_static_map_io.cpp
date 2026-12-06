@@ -293,6 +293,12 @@ std::uint64_t ComputeOfflineGridConfigHash(
   HashDouble(&hash, options.min_boundary_coverage);
   HashU64(&hash, static_cast<std::uint64_t>(options.min_neighborhood_points));
   HashBool(&hash, options.mark_excessive_slope_prohibited);
+  if (use_global_as_static_obstacles || global_cloud_mode) {
+    HashDouble(&hash, options.ground_duplicate_tolerance_m);
+    HashDouble(&hash, options.obstacle_blocking_height_m);
+    HashU64(&hash, static_cast<std::uint64_t>(options.min_static_obstacle_points_per_node));
+    HashDouble(&hash, options.min_static_obstacle_z_span_m);
+  }
   HashBool(&hash, options.continuous_ground.enabled);
   if (options.continuous_ground.enabled) {
     const auto & cg = options.continuous_ground;
