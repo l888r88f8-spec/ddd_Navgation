@@ -411,14 +411,16 @@ class Coordinator(Node):
         for name, flight in tuple(self.flights.items()):
             self.settle(name, flight)
         if self.mission.running:
-            for name in ROBOTS:
-                task = self.mission.choose(name)
-                if (task is not None and name not in self.flights and self.stopped(name)
-                        and self.action_clients[name].server_is_ready()):
-                    try:
-                        self.dispatch(name, task)
-                    except Exception as error:
-                        self.get_logger().error(f"{name} could not send goal: {error}")
+            ready = [
+                name for name in ROBOTS
+                if name not in self.flights and self.stopped(name)
+                and self.action_clients[name].server_is_ready()
+            ]
+            for name, task in self.mission.choose_assignments(ready).items():
+                try:
+                    self.dispatch(name, task)
+                except Exception as error:
+                    self.get_logger().error(f"{name} could not send goal: {error}")
             if (not self.flights and self.mission.tasks
                     and all(t.status in (COMPLETED, FAILED, CANCELED) for t in self.mission.tasks)):
                 self.set_status(MissionState.COMPLETED if all(t.status == COMPLETED for t in self.mission.tasks)
