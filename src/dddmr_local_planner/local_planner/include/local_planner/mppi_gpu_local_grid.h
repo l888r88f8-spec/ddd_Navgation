@@ -40,9 +40,9 @@ struct MppiGpuLocalGridConfig
   float min_log_odds = -2.0f;
   float max_log_odds = 3.5f;
   float occupied_threshold = 0.40f;
-  double blind_zone_radius = 2.0;
-  double visible_ttl = 0.8;
-  double blind_ttl = 3.5;
+  double blind_zone_radius = 0.0;
+  double visible_ttl = 0.0;
+  double blind_ttl = 0.0;
   double clear_stop_margin = 0.15;
   double base_contact_height = 0.22;
   double ground_seed_radius = 2.5;

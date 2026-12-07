@@ -172,9 +172,9 @@ local_planner:
         publish_debug_clouds: true
         status_log_period_sec: 0.0
         voxel_size: 0.10
-        blind_zone_radius: 2.0
-        visible_ttl: 0.8
-        blind_ttl: 3.5
+        blind_zone_radius: 0.0
+        visible_ttl: 0.0
+        blind_ttl: 0.0
         base_contact_height: 0.22
         max_ground_slope_deg: 38.0
         # 局部障碍高度统一由顶部 min_obstacle_height / marking_height（base_link 系）控制

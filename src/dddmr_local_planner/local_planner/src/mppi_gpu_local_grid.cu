@@ -603,6 +603,7 @@ __global__ void raycastKernel(
   const float clear_stop_margin,
   const float blind_zone_radius,
   const float miss_log_odds,
+  const bool enable_raycast_clear,
   float * frame_miss_lo,
   float * frame_z_sum,
   unsigned int * frame_hit_cnt)
@@ -645,6 +646,10 @@ __global__ void raycastKernel(
     const float local_z = fminf(fmaxf(ez - static_cast<float>(eiz) * res, 0.0f), res);
     atomicAdd(&frame_z_sum[slot], local_z);
     atomicAdd(&frame_hit_cnt[slot], 1u);
+  }
+
+  if(!enable_raycast_clear){
+    return;
   }
 
   const float stop_dist = fminf(range - clear_stop_margin, max_range);
@@ -769,21 +774,8 @@ __global__ void integrateAndAgeKernel(
     return;
   }
 
-  float lo = log_odds[idx];
   const unsigned int hits = frame_hit_cnt[idx];
   const float miss_lo = frame_miss_lo[idx];
-
-  if(hits > 0u){
-    lo = fminf(max_log_odds, fmaxf(min_log_odds, lo + hit_log_odds));
-    surface_z[idx] = fminf(fmaxf(frame_z_sum[idx] / static_cast<float>(hits), 0.0f), res);
-    last_hit_t[idx] = rel_t;
-    last_seen_t[idx] = rel_t;
-  }
-  else if(miss_lo < 0.0f){
-    const float clamped_miss = fmaxf(miss_lo, miss_log_odds);
-    lo = fminf(max_log_odds, fmaxf(min_log_odds, lo + clamped_miss));
-    last_seen_t[idx] = rel_t;
-  }
 
   const int sz = static_cast<int>(idx % static_cast<std::size_t>(wz));
   const std::size_t col = idx / static_cast<std::size_t>(wz);
@@ -799,10 +791,37 @@ __global__ void integrateAndAgeKernel(
   const float ttl = (r_xy_sq < blind_zone_radius * blind_zone_radius) ?
     blind_ttl : visible_ttl;
 
-  const float hit_t = last_hit_t[idx];
-  if(lo >= occupied_threshold && hit_t >= 0.0f && (rel_t - hit_t) > ttl){
-    lo = 0.0f;
-    last_hit_t[idx] = -1.0f;
+  float lo = log_odds[idx];
+  if(ttl <= 0.0f){
+    if(hits > 0u){
+      lo = fminf(max_log_odds, fmaxf(occupied_threshold, hit_log_odds));
+      surface_z[idx] = fminf(fmaxf(frame_z_sum[idx] / static_cast<float>(hits), 0.0f), res);
+      last_hit_t[idx] = rel_t;
+      last_seen_t[idx] = rel_t;
+    }
+    else{
+      lo = 0.0f;
+      last_hit_t[idx] = -1.0f;
+    }
+  }
+  else{
+    if(hits > 0u){
+      lo = fminf(max_log_odds, fmaxf(min_log_odds, lo + hit_log_odds));
+      surface_z[idx] = fminf(fmaxf(frame_z_sum[idx] / static_cast<float>(hits), 0.0f), res);
+      last_hit_t[idx] = rel_t;
+      last_seen_t[idx] = rel_t;
+    }
+    else if(miss_lo < 0.0f){
+      const float clamped_miss = fmaxf(miss_lo, miss_log_odds);
+      lo = fminf(max_log_odds, fmaxf(min_log_odds, lo + clamped_miss));
+      last_seen_t[idx] = rel_t;
+    }
+
+    const float hit_t = last_hit_t[idx];
+    if(lo >= occupied_threshold && hit_t >= 0.0f && (rel_t - hit_t) > ttl){
+      lo = 0.0f;
+      last_hit_t[idx] = -1.0f;
+    }
   }
 
   log_odds[idx] = lo;
@@ -1672,6 +1691,8 @@ public:
     if(!map_points.empty()){
       const unsigned int grid_pts =
         static_cast<unsigned int>((map_points.size() + block - 1u) / block);
+      const bool enable_raycast_clear =
+        (config_.visible_ttl > 0.0 || config_.blind_ttl > 0.0);
       raycastKernel<<<grid_pts, block, 0, stream_>>>(
         d_input_points_, d_point_class_, map_points.size(),
         origin_world_x, origin_world_y, origin_world_z,
@@ -1683,6 +1704,7 @@ public:
         static_cast<float>(config_.clear_stop_margin),
         static_cast<float>(config_.blind_zone_radius),
         config_.miss_log_odds,
+        enable_raycast_clear,
         d_frame_miss_lo_, d_frame_z_sum_, d_frame_hit_cnt_);
       if(!checkCuda(cudaGetLastError(), "raycastKernel launch", error)){
         return false;

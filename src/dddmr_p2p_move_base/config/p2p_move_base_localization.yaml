@@ -212,9 +212,9 @@ local_planner:
         publish_debug_clouds: true                              # 发布 gpu_local_grid/ground_cloud 供诊断显示
         status_log_period_sec: 0.0                              # GPU 局部栅格周期状态日志（s）；0 关闭，>0 按周期输出
         voxel_size: 0.10                                        # 3D 体素分辨率（m），窗口尺寸自动跟随 perception_window_size
-        blind_zone_radius: 2.0                                  # 近场盲区半径（m）
-        visible_ttl: 0.8                                        # 可见区动态障碍衰减时间（s）
-        blind_ttl: 3.5                                          # 盲区障碍保留时间（s）
+        blind_zone_radius: 0.0                                  # 关闭近场盲区点云记忆（单帧瞬时模式）
+        visible_ttl: 0.0                                        # 关闭可见区点云记忆（0=仅保留当前帧）
+        blind_ttl: 0.0                                          # 关闭盲区点云记忆（0=仅保留当前帧）
         base_contact_height: 0.22                               # 车体离地参考高度（m）
         max_ground_slope_deg: 38.0                              # 可通行坡道上限（deg）
         # 局部障碍高度统一由顶部 min_obstacle_height / marking_height（base_link 系）控制

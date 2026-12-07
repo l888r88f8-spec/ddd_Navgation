@@ -530,28 +530,52 @@ bool BuildContinuousGroundSurface(
         }
       }
       const double tan_slope = std::tan(max_slope_rad);
+      const double tight_tan = std::min(tan_slope, 0.18);
       for (const double seed_z : seed_zs) {
-        bool already_covered = false;
-        for (const auto & existing : cell_layers) {
-          if (std::abs(existing.center.z - seed_z) <= cluster_gap) {
-            already_covered = true;
+        std::size_t existing_idx = cell_layers.size();
+        for (std::size_t idx_l = 0; idx_l < cell_layers.size(); ++idx_l) {
+          if (std::abs(cell_layers[idx_l].center.z - seed_z) <= cluster_gap) {
+            existing_idx = idx_l;
             break;
           }
         }
-        if (already_covered) {
+        const bool already_covered = existing_idx < cell_layers.size();
+        if (already_covered &&
+          cell_layers[existing_idx].plane.rms_residual <= 0.035 &&
+          std::abs(cell_layers[existing_idx].center.z - seed_z) <= 0.035)
+        {
           continue;
         }
-        Refs gated;
-        gated.reserve(region.size());
-        for (const auto idx : region) {
-          const double d = std::hypot(points[idx].x - centre.x, points[idx].y - centre.y);
-          const double z_tol = max_step_height_m + d * tan_slope;
-          if (std::abs(points[idx].z - seed_z) <= z_tol) {
-            gated.push_back(idx);
-          }
+        const auto build_gated = [&](double slope_tan) -> Refs {
+            Refs out;
+            out.reserve(region.size());
+            for (const auto idx : region) {
+              const double d = std::hypot(points[idx].x - centre.x, points[idx].y - centre.y);
+              const double z_tol = max_step_height_m + d * slope_tan;
+              if (std::abs(points[idx].z - seed_z) <= z_tol) {
+                out.push_back(idx);
+              }
+            }
+            return out;
+          };
+        Refs gated = build_gated(tight_tan);
+        if (gated.size() < options.min_region_points && tight_tan < tan_slope) {
+          gated = build_gated(tan_slope);
         }
         if (gated.size() >= options.min_region_points) {
-          (void)try_emit_layer(gated);
+          const std::size_t before = cell_layers.size();
+          if (try_emit_layer(gated) && already_covered && cell_layers.size() > before) {
+            // Replace the cliff-corrupted mixed fit only when the slope-gated
+            // own-surface fit has strictly better plane RMS.
+            if (cell_layers.back().plane.rms_residual + 0.01 <
+              cell_layers[existing_idx].plane.rms_residual ||
+              std::abs(cell_layers.back().center.z - seed_z) + 0.015 <
+              std::abs(cell_layers[existing_idx].center.z - seed_z))
+            {
+              cell_layers[existing_idx] = std::move(cell_layers.back());
+            }
+            cell_layers.pop_back();
+          }
         }
       }
     }

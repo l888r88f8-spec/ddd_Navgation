@@ -746,11 +746,11 @@ void Local_Planner::initial(
   mppi_gpu_local_grid_config_.grid.window_z =
     std::max(8, get_int_param("mppi.gpu_local_grid.window_z", default_window_z));
   mppi_gpu_local_grid_config_.grid.blind_zone_radius =
-    std::max(0.0, get_double_param("mppi.gpu_local_grid.blind_zone_radius", 2.0));
+    std::max(0.0, get_double_param("mppi.gpu_local_grid.blind_zone_radius", 0.0));
   mppi_gpu_local_grid_config_.grid.visible_ttl =
-    std::max(0.0, get_double_param("mppi.gpu_local_grid.visible_ttl", 0.8));
+    std::max(0.0, get_double_param("mppi.gpu_local_grid.visible_ttl", 0.0));
   mppi_gpu_local_grid_config_.grid.blind_ttl =
-    std::max(0.0, get_double_param("mppi.gpu_local_grid.blind_ttl", 3.5));
+    std::max(0.0, get_double_param("mppi.gpu_local_grid.blind_ttl", 0.0));
   mppi_gpu_local_grid_config_.grid.base_contact_height =
     get_double_param("mppi.gpu_local_grid.base_contact_height", 0.22);
   mppi_gpu_local_grid_config_.grid.max_ground_slope_deg =

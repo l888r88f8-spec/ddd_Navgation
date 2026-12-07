@@ -11,7 +11,7 @@ void Local_Planner::initializeCoopInputs(const std::string & global_frame)
 {
   const auto topic = declare_parameter<std::string>("external_obstacle_cloud_topic", "");
   const auto safety = declare_parameter<std::string>("mppi_safety_scale_topic", "");
-  coop_obstacle_timeout_ = declare_parameter<double>("external_obstacle_timeout_sec", 0.5);
+  coop_obstacle_timeout_ = declare_parameter<double>("external_obstacle_timeout_sec", 1.5);
   if(!std::isfinite(coop_obstacle_timeout_) || coop_obstacle_timeout_ <= 0.0){
     throw std::invalid_argument("external_obstacle_timeout_sec must be finite and positive");
   }

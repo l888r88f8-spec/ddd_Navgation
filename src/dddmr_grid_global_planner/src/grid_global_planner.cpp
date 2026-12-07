@@ -2201,7 +2201,7 @@ void GridGlobalPlanner::CreateRosInterfaces()
         std::placeholders::_1));
   }
   external_cloud_topic_ = GetStringParameter("external_obstacle_cloud_topic", "");
-  external_cloud_timeout_ = GetDoubleParameter("external_obstacle_timeout_sec", 0.5);
+  external_cloud_timeout_ = GetDoubleParameter("external_obstacle_timeout_sec", 1.5);
   if (!std::isfinite(external_cloud_timeout_) || external_cloud_timeout_ <= 0.0 ||
     external_cloud_timeout_ > 10.0)
   {
