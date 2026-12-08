@@ -10,9 +10,10 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.event_handlers import OnShutdown
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
 import yaml
 
 
@@ -98,6 +99,13 @@ def generate_launch_description():
         'active_exploration_config', default=exploration_config)
     active_exploration_cmd_vel = LaunchConfiguration(
         'active_exploration_cmd_vel', default='/diff_drive/cmd_vel')
+    fastdds_profile = EnvironmentVariable(
+        'FASTRTPS_DEFAULT_PROFILES_FILE',
+        default_value=PathJoinSubstitution([
+            FindPackageShare('p2p_move_base'), 'config', 'fastdds_shm_profile.xml',
+        ]),
+    )
+    fastdds_env = {'FASTRTPS_DEFAULT_PROFILES_FILE': fastdds_profile}
 
     return LaunchDescription([
         DeclareLaunchArgument('robot', default_value='diff_drive',
@@ -136,6 +144,7 @@ def generate_launch_description():
             name='terrainAnalysis',
             output='screen',
             respawn=False,
+            additional_env=fastdds_env,
             remappings=[
                 ('/state_estimation', base_odometry),
                 ('/registered_scan', registered_scan),
@@ -150,6 +159,7 @@ def generate_launch_description():
             name='terrainAnalysisExt',
             output='screen',
             respawn=False,
+            additional_env=fastdds_env,
             remappings=[
                 ('/state_estimation', base_odometry),
                 ('/registered_scan', registered_scan),
@@ -183,6 +193,7 @@ def generate_launch_description():
             name='tare_planner_node',
             output='screen',
             respawn=False,
+            additional_env=fastdds_env,
             parameters=[tare_config, {
                 'use_sim_time': use_sim,
                 'sub_state_estimation_topic_': base_odometry,
@@ -193,7 +204,7 @@ def generate_launch_description():
         # 4. 探索桥接节点：提供轻量 /get_plan，并将 /way_point 转发给 /p2p_move_base
         Node(
             package='p2p_move_base',
-            executable='tare_to_p2p_bridge.py',
+            executable='tare_to_p2p_bridge',
             name='tare_to_p2p_bridge',
             output='screen',
             respawn=False,
@@ -220,6 +231,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             emulate_tty=True,
+            additional_env=fastdds_env,
             parameters=[active_exploration_config, {
                 'use_sim_time': use_sim,
                 'robot_base_frame': mapping_base,

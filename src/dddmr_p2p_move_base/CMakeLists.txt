@@ -143,8 +143,23 @@ install(TARGETS
 )
 
 #install node
+add_executable(tare_to_p2p_bridge src/tare_to_p2p_bridge.cpp)
+set_target_properties(tare_to_p2p_bridge PROPERTIES
+  CXX_STANDARD 17
+  CXX_STANDARD_REQUIRED ON
+)
+ament_target_dependencies(tare_to_p2p_bridge
+  rclcpp
+  rclcpp_action
+  dddmr_sys_core
+  geometry_msgs
+  nav_msgs
+  std_msgs
+)
+
 install(TARGETS
   p2p_move_base_node
+  tare_to_p2p_bridge
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -162,7 +177,6 @@ install(DIRECTORY
 # Install Python executables
 install(PROGRAMS
   script/clicked2goal.py
-  script/tare_to_p2p_bridge.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

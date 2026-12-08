@@ -34,6 +34,7 @@ p2p_move_base:
     route_deviation_confirm_cycles: 10                                           # 路径偏离连续确认周期
     route_deviation_confirm_time: 1.0                                            # 路径偏离持续确认时间（s）
     runtime_budget_safety_stop_enabled: false                                    # 初期只告警不因预算超限停车
+    seamless_goal_preemption: true                                               # 探索切换航点时热切换路径，不刹停
     max_local_planning_time_ms: 50.0                                             # Orin NX 局部规划预算（ms）
     max_end_to_end_local_cycle_ms: 80.0                                          # Orin NX 单周期端到端预算（ms）
     budget_warn_after_consecutive_overruns: 2                                    # 连续超预算告警阈值

@@ -233,6 +233,7 @@ void P2PMoveBase::initial(
   this->declare_parameter("route_deviation_confirm_cycles", rclcpp::ParameterValue(10));
   this->declare_parameter("route_deviation_confirm_time", rclcpp::ParameterValue(1.0));
   this->declare_parameter("runtime_budget_safety_stop_enabled", rclcpp::ParameterValue(false));
+  this->declare_parameter("seamless_goal_preemption", rclcpp::ParameterValue(false));
   this->declare_parameter("max_local_planning_time_ms", rclcpp::ParameterValue(50.0));
   this->declare_parameter("max_end_to_end_local_cycle_ms", rclcpp::ParameterValue(80.0));
   this->declare_parameter("budget_warn_after_consecutive_overruns", rclcpp::ParameterValue(2));
@@ -267,6 +268,8 @@ void P2PMoveBase::initial(
   runtime_budget_monitor_.setConfig(budget_config);
   runtime_budget_safety_stop_enabled_ =
     this->get_parameter("runtime_budget_safety_stop_enabled").as_bool();
+  seamless_goal_preemption_ =
+    this->get_parameter("seamless_goal_preemption").as_bool();
 
   //@Create action server
   action_server_p2p_move_base_ = rclcpp_action::create_server<dddmr_sys_core::action::PToPMoveBase>(
@@ -364,6 +367,7 @@ void P2PMoveBase::handleExecutionException(
   }
 
   terminal_goal_reason_ = stopping ? "goal stopped" : "goal failed";
+  seamless_carryover_active_ = false;
   publishZeroVelocityBestEffort();
 
   try{
@@ -585,8 +589,39 @@ bool P2PMoveBase::syncRouteReferenceFromManager(const std::string & consumer_lab
   return true;
 }
 
+void P2PMoveBase::stepCarryoverTracking()
+{
+  if(!seamless_carryover_active_){
+    return;
+  }
+
+  geometry_msgs::msg::Twist cmd_vel;
+  if(!route_controller_->isGoalPositionReached() &&
+     route_controller_->computeControlCommand(tracking_controller_name_, &cmd_vel) ==
+       dddmr_sys_core::PlannerState::TRAJECTORY_FOUND)
+  {
+    FSM_->last_valid_control_ = clock_->now();
+    publishVelocity(cmd_vel);
+    return;
+  }
+
+  seamless_carryover_active_ = false;
+  publishZeroVelocity();
+}
+
 void P2PMoveBase::executeCb(const std::shared_ptr<rclcpp_action::ServerGoalHandle<dddmr_sys_core::action::PToPMoveBase>> goal_handle)
 {
+  bool keep_carryover_on_exit = false;
+  struct CarryoverResetGuard {
+    bool & active;
+    const bool & keep;
+    ~CarryoverResetGuard() {
+      if(!keep){
+        active = false;
+      }
+    }
+  } carryover_guard{seamless_carryover_active_, keep_carryover_on_exit};
+
   auto result = std::make_shared<dddmr_sys_core::action::PToPMoveBase::Result>();
   auto move_base_goal = goal_handle->get_goal();
 
@@ -618,6 +653,15 @@ void P2PMoveBase::executeCb(const std::shared_ptr<rclcpp_action::ServerGoalHandl
   current_route_result_class_ = "unknown";
   route_request_retry_count_ = 0;
   route_request_retry_waiting_ = false;
+  if(seamless_goal_preemption_ && seamless_carryover_active_){
+    route_manager_->queryThread();
+    FSM_->setPhase(
+      FSM::NavigationPhase::kRoutePending,
+      "seamless goal preemption: route request sent");
+  }
+  else{
+    seamless_carryover_active_ = false;
+  }
   std::chrono::steady_clock::time_point next_recovery_cancel{};
 
   while(!shouldStopExecution()){
@@ -638,7 +682,20 @@ void P2PMoveBase::executeCb(const std::shared_ptr<rclcpp_action::ServerGoalHandl
 
     if(!goal_active){
       RCLCPP_DEBUG(this->get_logger(), "P2P move base preempted.");
-      publishZeroVelocity();
+      const bool tracking_or_carrying =
+        FSM_->isPhase(FSM::NavigationPhase::kRouteTracking) ||
+        (FSM_->isPhase(FSM::NavigationPhase::kRoutePending) && seamless_carryover_active_);
+      const bool keep_motion =
+        seamless_goal_preemption_ &&
+        tracking_or_carrying &&
+        hasNewerActiveGoalHandle(goal_handle);
+      if(keep_motion){
+        seamless_carryover_active_ = true;
+        keep_carryover_on_exit = true;
+      }
+      else{
+        publishZeroVelocity();
+      }
       terminal_goal_reason_ = "goal preempted";
       route_manager_->stop("goal preempted");
       return;
@@ -914,18 +971,24 @@ bool P2PMoveBase::executeCycle(const std::shared_ptr<rclcpp_action::ServerGoalHa
     return continue_cycle();
   }
 
+  bool route_synced_this_cycle = false;
   if(FSM_->isPhase(FSM::NavigationPhase::kRoutePending)){
     if(syncRouteReferenceFromManager("route_pending")){
+      route_synced_this_cycle = true;
       route_request_retry_count_ = 0;
       route_request_retry_waiting_ = false;
+      seamless_carryover_active_ = false;
       FSM_->last_valid_plan_ = clock_->now();
       FSM_->last_valid_control_ = clock_->now();
       reset_oscillation_watchdog();
       FSM_->setPhase(FSM::NavigationPhase::kRouteTracking, "route received");
-      return continue_cycle();
+      if(!seamless_goal_preemption_){
+        return continue_cycle();
+      }
+      // Fall through to kRouteTracking below to control immediately on the new route.
     }
-
-    if(route_manager_->routeRequestFailed()){
+    else if(route_manager_->routeRequestFailed()){
+      seamless_carryover_active_ = false;
       publishZeroVelocity();
       if(!route_request_retry_waiting_){
         if(route_request_retry_count_ < route_request_max_retries_){
@@ -960,8 +1023,8 @@ bool P2PMoveBase::executeCycle(const std::shared_ptr<rclcpp_action::ServerGoalHa
       }
       return continue_cycle();
     }
-
-    if((clock_->now() - FSM_->last_valid_plan_).seconds() > FSM_->route_request_patience_){
+    else if((clock_->now() - FSM_->last_valid_plan_).seconds() > FSM_->route_request_patience_){
+      seamless_carryover_active_ = false;
       RCLCPP_WARN(
         this->get_logger(),
         "route request timed out for goal (%.2f, %.2f, %.2f)",
@@ -971,7 +1034,10 @@ bool P2PMoveBase::executeCycle(const std::shared_ptr<rclcpp_action::ServerGoalHa
       route_manager_->cancelActiveRouteRequest("planner request timed out on client side");
       return start_recovery_or_abort("route_request_failed: route request timeout");
     }
-    return continue_cycle();
+    else{
+      stepCarryoverTracking();
+      return continue_cycle();
+    }
   }
 
   if(FSM_->isPhase(FSM::NavigationPhase::kGoalAlignment)){
@@ -1020,7 +1086,10 @@ bool P2PMoveBase::executeCycle(const std::shared_ptr<rclcpp_action::ServerGoalHa
       return continue_cycle();
     }
 
-    if(!syncRouteReferenceFromManager("route_tracking") && !route_manager_->hasRoute()){
+    if(!route_synced_this_cycle &&
+       !syncRouteReferenceFromManager("route_tracking") &&
+       !route_manager_->hasRoute())
+    {
       return route_refresh("route_invalid: frozen route unavailable during tracking");
     }
 

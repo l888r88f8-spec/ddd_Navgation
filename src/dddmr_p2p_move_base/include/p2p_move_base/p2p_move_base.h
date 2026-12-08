@@ -140,6 +140,13 @@ class P2PMoveBase : public rclcpp::Node {
       return handle != nullptr && handle->is_active();
     }
 
+    bool hasNewerActiveGoalHandle(
+      const std::shared_ptr<rclcpp_action::ServerGoalHandle<dddmr_sys_core::action::PToPMoveBase>> & goal_handle)
+    {
+      std::lock_guard<std::mutex> lock(current_handle_mutex_);
+      return current_handle_ != nullptr && current_handle_ != goal_handle && current_handle_->is_active();
+    }
+
     rclcpp_action::Client<dddmr_sys_core::action::RecoveryBehaviors>::SharedPtr recovery_behaviors_client_ptr_;
     void recovery_behaviors_client_goal_response_callback(const rclcpp_action::ClientGoalHandle<dddmr_sys_core::action::RecoveryBehaviors>::SharedPtr & goal_handle);
     void recovery_behaviors_client_result_callback(const rclcpp_action::ClientGoalHandle<dddmr_sys_core::action::RecoveryBehaviors>::WrappedResult & result);
@@ -150,11 +157,14 @@ class P2PMoveBase : public rclcpp::Node {
     p2p_move_base::RuntimeBudgetMonitor runtime_budget_monitor_;
     double min_replan_interval_sec_;
     bool runtime_budget_safety_stop_enabled_;
+    bool seamless_goal_preemption_{false};
+    bool seamless_carryover_active_{false};
     int route_request_max_retries_{4};
     double route_request_retry_interval_sec_{1.5};
     int route_request_retry_count_{0};
     bool route_request_retry_waiting_{false};
     rclcpp::Time route_request_retry_at_{0, 0, RCL_ROS_TIME};
+    void stepCarryoverTracking();
     bool startRecoveryAction(const std::string & trigger_reason);
 
 

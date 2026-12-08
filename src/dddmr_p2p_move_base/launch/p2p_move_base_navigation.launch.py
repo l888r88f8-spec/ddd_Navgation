@@ -11,9 +11,12 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition, LaunchConfigurationEquals
 from launch.event_handlers import OnShutdown
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch.substitutions import (
+    EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution, PythonExpression,
+)
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
 import yaml
 
 
@@ -191,6 +194,13 @@ def generate_launch_description():
         'active_namespace',
         default=LaunchConfiguration('namespace', default=''),
     )
+    fastdds_profile = EnvironmentVariable(
+        'FASTRTPS_DEFAULT_PROFILES_FILE',
+        default_value=PathJoinSubstitution([
+            FindPackageShare('p2p_move_base'), 'config', 'fastdds_shm_profile.xml',
+        ]),
+    )
+    fastdds_env = {'FASTRTPS_DEFAULT_PROFILES_FILE': fastdds_profile}
 
     return LaunchDescription([
         DeclareLaunchArgument('cooperative', default_value='false', choices=['false', 'true'],
@@ -272,6 +282,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             emulate_tty=True,
+            additional_env=fastdds_env,
             condition=LaunchConfigurationEquals('planner', 'original'),
             parameters=[
                 pcl_publisher_config,
@@ -290,6 +301,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             emulate_tty=True,
+            additional_env=fastdds_env,
             condition=LaunchConfigurationEquals('planner', 'grid'),
             parameters=[
                 pcl_publisher_config,
@@ -310,6 +322,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             emulate_tty=True,
+            additional_env=fastdds_env,
             prefix=global_planner_prefix,
             condition=LaunchConfigurationEquals('planner', 'original'),
             parameters=[active_localization_config, {'use_sim_time': use_sim}],
@@ -321,6 +334,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             emulate_tty=True,
+            additional_env=fastdds_env,
             prefix=global_planner_prefix,
             condition=LaunchConfigurationEquals('planner', 'grid'),
             remappings=[(
@@ -347,6 +361,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             emulate_tty=True,
+            additional_env=fastdds_env,
             parameters=[active_localization_config, {'use_sim_time': use_sim}],
         ),
         Node(
