@@ -4,7 +4,10 @@
     default_map: hesai_sim2
     chassis.package: hunter_base
     chassis.launch_file: hunter_base.launch.py
+    chassis.args: ["robot:=ackermann"]
     imu.package: fdilink_ahrs
     imu.launch_file: ahrs_driver.launch.py
+    imu.args: ["robot:=ackermann"]
     lidar.package: hesai_ros_driver
     lidar.launch_file: start.py
+    lidar.args: ["robot:=ackermann"]

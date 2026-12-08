@@ -1,6 +1,7 @@
 """Supervise an allowlist of local ROS launch targets."""
 from collections import deque
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import re
@@ -19,8 +20,73 @@ from .ros_util import RobotNode, STATE_QOS, changes_time_mode, spin
 
 TARGETS = ("localization", "navigation", "mapping", "exploration", "chassis", "imu", "lidar")
 DRIVER_TARGETS = ("chassis", "imu", "lidar")
+ROBOT_ARG_DRIVERS = {
+    ("hunter_base", "hunter_base.launch.py"),
+    ("fdilink_ahrs", "ahrs_driver.launch.py"),
+    ("hesai_ros_driver", "start.py"),
+}
+CAN_INTERFACE = re.compile(r"can[0-9]+")
+CAN_BITRATE = 500000
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 LAUNCH_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:py|xml|yaml)")
+
+
+def _verify_can_up(interface, bitrate=CAN_BITRATE):
+    result = subprocess.run(
+        ["ip", "-j", "-details", "link", "show", interface],
+        capture_output=True, text=True, timeout=2.0, check=False,
+    )
+    if result.returncode != 0:
+        return False, result.stderr.strip() or f"ip link show exited {result.returncode}"
+    try:
+        links = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        return False, f"invalid ip JSON output: {exc}"
+    if not isinstance(links, list) or not links:
+        return False, f"interface {interface} not found"
+    link = links[0]
+    flags = link.get("flags", [])
+    linkinfo = link.get("linkinfo", {})
+    info_kind = linkinfo.get("info_kind")
+    actual_bitrate = linkinfo.get("info_data", {}).get("bittiming", {}).get("bitrate")
+    ok = (
+        link.get("ifname") == interface
+        and "UP" in flags
+        and info_kind == "can"
+        and actual_bitrate == bitrate
+    )
+    if ok:
+        return True, f"{interface} UP/CAN/{bitrate}"
+    return False, f"{interface} state={flags} kind={info_kind} bitrate={actual_bitrate}"
+
+
+def _ensure_can_interface(interface, log_fn, bitrate=CAN_BITRATE):
+    if not CAN_INTERFACE.fullmatch(interface):
+        raise ValueError(f"invalid CAN interface name: {interface}")
+    ok, detail = _verify_can_up(interface, bitrate)
+    if ok:
+        log_fn(f"[preflight] {detail}; continuing")
+        return
+    commands = (
+        ["sudo", "-n", "modprobe", "can"],
+        ["sudo", "-n", "ip", "link", "set", interface, "up", "type", "can", "bitrate", str(bitrate)],
+    )
+    for cmd in commands:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, check=False)
+        output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+        if result.returncode == 0:
+            log_fn(f"[preflight] {' '.join(cmd)}: ok")
+            continue
+        if "Device or resource busy" in output:
+            ok, detail = _verify_can_up(interface, bitrate)
+            if ok:
+                log_fn(f"[preflight] {interface} already up ({detail}); continuing")
+                continue
+        raise RuntimeError(f"CAN setup failed ({' '.join(cmd)}): {output or f'exit {result.returncode}'}")
+    ok, detail = _verify_can_up(interface, bitrate)
+    if not ok:
+        raise RuntimeError(f"CAN interface verification failed: {detail}")
+    log_fn(f"[preflight] verified {detail}")
 
 
 @dataclass
@@ -103,7 +169,7 @@ class ProcessAgent(RobotNode):
         if request.use_sim:
             raise ValueError("hardware drivers cannot be started in simulation mode")
         package, launch_file, args = self.driver[target]
-        if package == "hunter_base" and launch_file == "hunter_base.launch.py":
+        if (package, launch_file) in ROBOT_ARG_DRIVERS:
             args = [arg for arg in args if not arg.startswith("robot:=")] + [f"robot:={robot}"]
         return [package, launch_file, *args], "", ""
 
@@ -187,6 +253,16 @@ class ProcessAgent(RobotNode):
                     self.stop_target(self.targets["exploration"])
             self.stop_target(target)
             if request.action != "stop":
+                if target.name == "chassis" and args[0] == "hunter_base":
+                    port = "can0"
+                    for item in args[2:]:
+                        if item.startswith("port_name:="):
+                            port = item.split(":=", 1)[1]
+                    if port.startswith("can"):
+                        def _log_preflight(line):
+                            with target.lock:
+                                target.logs.append(line)
+                        _ensure_can_interface(port, _log_preflight)
                 process = subprocess.Popen(
                     ["ros2", "launch", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
