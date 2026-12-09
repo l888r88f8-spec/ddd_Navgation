@@ -10,12 +10,12 @@
 cd ~/navigation_ws
 source /opt/ros/jazzy/setup.bash  # Humble 环境改用 /opt/ros/humble/setup.bash
 colcon build --packages-up-to p2p_move_base grid_global_planner global_planner mcl_3dl \
-  tare_planner terrain_analysis terrain_analysis_ext dddmr_coop_navigation \
+  tare_exploration dddmr_coop_navigation \
   --cmake-args -DCMAKE_BUILD_TYPE=Release -DMPPI_ENABLE_CUDA=ON
 source install/setup.bash
 ```
 
-使用 CPU 时，将构建参数改为 `-DMPPI_ENABLE_CUDA=OFF`，并将所用导航或探索 YAML 中的 `mppi.compute_backend` 设为 `cpu`。修改源 YAML 后重新构建对应的包，导航配置属于 `p2p_move_base`，探索配置属于 `tare_planner`。
+使用 CPU 时，将构建参数改为 `-DMPPI_ENABLE_CUDA=OFF`，并将所用导航或探索 YAML 中的 `mppi.compute_backend` 设为 `cpu`。修改源 YAML 后重新构建对应的包，导航配置属于 `p2p_move_base`，探索配置属于 `tare_exploration`。
 
 ## 单车导航
 
@@ -49,7 +49,7 @@ ros2 run grid_global_planner build_offline_grid_map --map-dir "$MAP_DIR" --globa
 
 ```bash
 source ~/navigation_ws/install/setup.bash
-ros2 launch tare_planner tare_exploration.launch.py robot:=diff_drive use_sim:=false
+ros2 launch tare_exploration tare_exploration.launch.py robot:=diff_drive use_sim:=false
 ```
 
 ## 双车协同

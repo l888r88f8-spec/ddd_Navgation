@@ -74,7 +74,7 @@ def configure_vehicle(context, config_path, tare_config_path, profiles_path):
 
 
 def generate_launch_description():
-    tare_share_dir = get_package_share_directory('tare_planner')
+    exploration_share_dir = get_package_share_directory('tare_exploration')
     p2p_share_dir = get_package_share_directory('p2p_move_base')
 
     use_sim = LaunchConfiguration('use_sim')
@@ -87,17 +87,17 @@ def generate_launch_description():
     registered_scan = '/pgo/current_lidar'
 
     exploration_config = os.path.join(
-        tare_share_dir,
+        exploration_share_dir,
         'config',
         'p2p_move_base_exploration.yaml',
     )
     terrain_analysis_config = os.path.join(
-        tare_share_dir,
+        exploration_share_dir,
         'config',
         'terrain_analysis.yaml',
     )
     tare_config = os.path.join(
-        tare_share_dir,
+        exploration_share_dir,
         'config',
         'tare_exploration.yaml',
     )
@@ -107,7 +107,7 @@ def generate_launch_description():
         'mppi_vehicle_profiles.yaml',
     )
     default_rviz_config = os.path.join(
-        tare_share_dir,
+        exploration_share_dir,
         'rviz',
         'tare_exploration.rviz',
     )
@@ -162,7 +162,7 @@ def generate_launch_description():
 
         # 1. 近场 3D 地形与坡道可通行性分析 (/terrain_map)
         Node(
-            package='terrain_analysis',
+            package='tare_exploration',
             executable='terrainAnalysis',
             name='terrainAnalysis',
             output='screen',
@@ -180,7 +180,7 @@ def generate_launch_description():
 
         # 2. 扩展范围地形分析 (/terrain_map_ext)
         Node(
-            package='terrain_analysis_ext',
+            package='tare_exploration',
             executable='terrainAnalysisExt',
             name='terrainAnalysisExt',
             output='screen',
@@ -214,7 +214,7 @@ def generate_launch_description():
 
         # 3. TARE 分层 3D 自主探索选点器（按 robot 合并车型参数）
         Node(
-            package='tare_planner',
+            package='tare_exploration',
             executable='tare_planner_node',
             name='tare_planner_node',
             output='screen',
@@ -229,7 +229,7 @@ def generate_launch_description():
 
         # 4. 探索桥接节点：提供轻量 /get_plan，并将 /way_point 转发给 /p2p_move_base
         Node(
-            package='p2p_move_base',
+            package='tare_exploration',
             executable='tare_to_p2p_bridge',
             name='tare_to_p2p_bridge',
             output='screen',

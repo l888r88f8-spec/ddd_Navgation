@@ -9,7 +9,7 @@
  *
  */
 
-#include "../../include/grid_world/grid_world.h"
+#include "grid_world/grid_world.h"
 #include <map>
 #include <algorithm>
 #include <utils/misc_utils.h>

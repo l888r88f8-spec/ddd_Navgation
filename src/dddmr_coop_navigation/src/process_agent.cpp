@@ -499,7 +499,7 @@ private:
     }
     if (target == "exploration") {
       return {
-        {"tare_planner", "tare_exploration.launch.py", "robot:=" + robot_,
+        {"tare_exploration", "tare_exploration.launch.py", "robot:=" + robot_,
          "cooperative:=true", "use_rviz:=false", use_sim},
         "", ""};
     }

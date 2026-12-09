@@ -2,7 +2,7 @@
 // Native C++ TSP solver (Nearest-Neighbor + 2-opt + Or-opt) for ARM64 builds.
 //
 
-#include "../../include/tsp_solver/tsp_solver.h"
+#include "tsp_solver/tsp_solver.h"
 
 #include <algorithm>
 #include <chrono>

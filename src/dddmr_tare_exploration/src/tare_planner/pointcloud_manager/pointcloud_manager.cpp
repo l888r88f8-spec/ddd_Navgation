@@ -9,7 +9,7 @@
  *
  */
 
-#include "../../include/pointcloud_manager/pointcloud_manager.h"
+#include "pointcloud_manager/pointcloud_manager.h"
 
 namespace pointcloud_manager_ns
 {
