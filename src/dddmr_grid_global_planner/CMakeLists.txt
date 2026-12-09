@@ -212,6 +212,7 @@ if(NOT GRID_STANDALONE)
     build_offline_grid_map
     RUNTIME DESTINATION lib/${PROJECT_NAME})
   install(DIRECTORY include/ DESTINATION include)
+  install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
   install(PROGRAMS scripts/rviz_goal_bridge.py
     DESTINATION lib/${PROJECT_NAME})
   # Keep planner parameters separate from optional offline display helpers.

@@ -9,7 +9,7 @@
     DDDMR rviz plugin for 3D initial pose and 3D goal pose
   </description>
   <maintainer email="yan_1whun1@hotmail.com">Apola</maintainer>
-  <license>BSD</license>
+  <license>BSD-3-Clause</license>
 
   <url type="website">https://github.com/ros2/rviz/blob/ros2/README.md</url>
   <url type="repository">https://github.com/ros2/rviz</url>

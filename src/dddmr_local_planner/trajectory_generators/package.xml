@@ -8,7 +8,7 @@
     </description>
     <author>Apola</author>
     <maintainer email="yan_1whun1@hotmail.com">Apola</maintainer>
-    <license>BSD</license>
+    <license>BSD-3-Clause</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
