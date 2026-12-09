@@ -1,254 +1,149 @@
-# dddmr_navigation-for-Ackerman
+# DDDMR Navigation
 
-本仓库是基于[dddmr_navigation](https://github.com/dfl-rlab/dddmr_navigation)改造的 Ackermann 车型三维导航包，适配了hybrid_a_star+RPP。
+本仓库基于 DDDMR Navigation，提供差速车和阿克曼车的 ROS 2 三维导航。
+主要功能包括基于 PCD 地图的多层地形规划、MPPI 局部控制、TARE 自主探索和双车协同任务。[上游 DDDMR Navigation](https://github.com/dfl-rlab/dddmr_navigation)
 
-## MLS 测量证据与独立 PCD 地形（2026-11-10）
+## 环境与构建
 
-本仓库的 `grid_global_planner` 新增了可独立于在线雷达/定位运行的静态
-PCD 地形入口。数据流是：
+在 Ubuntu 22.04 / ROS 2 Humble 或 Ubuntu 24.04 / ROS 2 Jazzy 环境中构建。需要 C++17、`colcon`、`ament_cmake`，以及各包 `package.xml` 中声明的依赖。核心导航和探索依赖 PCL、Eigen、GTSAM 和 glog。CUDA MPPI 还需要 CUDA Toolkit 与 `nvcc`。
 
-```text
-原始真实 XYZ 点
-  → 去重/排序后的 canonical 测量点表
-  → 每格每层 MeasurementPatch（保留 base/own/attempt 真实索引）
-  → 通过门限的 TerrainNode + 同层连接 + 独立静态障碍记录
-  → 不可变 MapSnapshot
-  → WheelSupportEvaluator / AckermannHybridAStar / PathValidator
-  → RViz 地形面 + 网格边 + 灰色测量证据线框
-```
-
-关键边界：
-
-- 唯一离线 YAML 使用 fine `0.20 m`、实测邻域 `R=0.35 m`。一次有界同层扩展
-  使用 `evidence_expansion_step_m=0.10`，即实际半径 `0.45 m`。`0.55 m` 未采用：
-  它超过 `R + max_sampling_gap/2`，也没有救回 20,-140 / 27,-130。
-- 扩展只允许在证据不足（点数、采样间隙、支撑凸包）时进行一次；RMS、内点、
-  退化、局部凹陷、坡度失败绝不靠放大邻域“变绿”。20,-140（高 RMS）和
-  27,-130（本格凹陷）保持 unknown/rejected，不产生 supported upper node。
-- `14,-128` 的 3 个 base 点经真实 `0.45 m` 环恢复为 9 点、z≈`1.352526 m`、
-  RMS≈`0.0466126 m`。其最大正残差约 `0.075658 m`，小于现有
-  `ground_duplicate_tolerance_m=0.08`，因此**不**制造 occupied；
-  14,-130 正控制保持 `0.35 m` 五点拟合（z≈`1.369639 m`）。
-- 灰色测量线框只画真实 own-cell 观测的 rejected/observed patch 的实际
-  own Z 范围，不是拟合平面、不是邻域范围、也不代表可通行。supported 面
-  同样只是几何证据；GroundMap-only 不推断完整自由体积、天花板厚度或净空。
-- 静态障碍占用放在真实测量点的 XY；不会沿拟合半径扩散，也不会把无关楼层
-  设为 occupied。显式 obstacle PCD 仍使用原有最近表面关联和物理阈值。
-- RViz 二维选点不能选择楼层；`base_link` 参考高度由现有 bridge 的固定 Z
-  （默认 `-0.5`，与显示 TF 一致）决定。多层入口必须显式设置目标楼层高度，
-  bridge 不从地形自动推断。`base_link` 底面相对轮胎接地点为
-  `base_contact_height_m=0.22 m`；这是现有模型约定，不是新的车辆能力声明。
-
-构建和 CPU 验收（不启动 ROS/RViz）：
+从 ROS 2 工作区根目录构建。以下示例采用 Jazzy，Humble 环境使用 `/opt/ros/humble/setup.bash`。
 
 ```bash
-source /opt/ros/humble/setup.bash
-colcon build --packages-select grid_global_planner \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release
+cd ~/navigation_ws
+source /opt/ros/jazzy/setup.bash
+
+colcon build --packages-up-to p2p_move_base grid_global_planner global_planner mcl_3dl \
+  tare_planner terrain_analysis terrain_analysis_ext dddmr_coop_navigation \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DMPPI_ENABLE_CUDA=ON
+
 source install/setup.bash
-ctest --test-dir build/grid_global_planner --output-on-failure
-
-# 当前精确 GroundMap + YAML 0.20/R.35/.45 profile；默认空障碍数组
-./build/grid_global_planner/offline_static_pcd_smoke \
-  /home/robot/map/hesai_sim2/GroundMap.pcd
 ```
 
-真实地图验收会校验 GroundMap SHA-256
-`19bbfbf01f4c9b6fe6e07c02dc1fef105b6ec4f607f4305e30d16cd4d03246d7`，
-打印四格证据、全图 metrics、固定正/负整条路径、RSS 和构建时间。该 smoke
-只声明 CPU 地图连通性/运动学校验，不声明真实四轮接触、悬挂、净空或实车安全。
+导航和探索配置的 `local_planner.ros__parameters.mppi.compute_backend` 默认是 `cuda`。
+CPU-only 构建使用 `-DMPPI_ENABLE_CUDA=OFF`，并在所用的配置中将该参数改为 `cpu`。
+修改源目录中的配置后，重新构建 `p2p_move_base` 并加载工作区。CUDA 后端不可用时会报错并清零控制命令，CPU 后端需要显式选择。
 
-设计思想和 API 参考了以下公开项目，但**没有复制上游源码，也没有新增依赖**：
-[slam-maps](https://github.com/dfki-ric/slam-maps)、
-[traversability_generator3d](https://github.com/dfki-ric/traversability_generator3d)、
-[PCT_planner](https://github.com/byangw/PCT_planner)、
-[vox_nav](https://github.com/NMBURobotics/vox_nav)。更详细的中文说明见
-`src/dddmr_grid_global_planner/docs/offline_planning.md` 和
-`src/dddmr_grid_global_planner/docs/implementation_status.md`。
+CMake 优先使用显式指定的 `CMAKE_CUDA_ARCHITECTURES`，否则尝试通过 `nvidia-smi` 检测 GPU 架构。检测不到时，CUDA 13 及以上使用 `87;110`，较早版本使用 `87`。
 
-## 环境要求
+## 单车导航
 
-推荐环境：
-
-- Ubuntu 22.04 / Ubuntu 24.04
-- ROS2 Humble / ROS2 Jazzy
-- C++17 编译器
-- `colcon`、`ament_cmake`
-- PCL、OpenCV、Eigen
-- `gtsam`、`cloud_msgs`、`cv_bridge`、`image_geometry`、`libpcl-all` 等依赖。
-
-## TF 树要求
-
-```text
-map
-└── base_link
-    └── lidar_link
-    └── imu_link
-```
-
-## 外部话题要求
-
-启动主导航前，车辆定位/SLAM/感知侧至少需要提供：
-
-| 话题 | 类型 | 用途 | 默认配置位置 |
-| --- | --- | --- | --- |
-| `/tf`、`/tf_static` | `tf2_msgs/msg/TFMessage` | 提供 `map` 到 `base_link`，以及 `base_link` 到传感器的 TF | 全局要求 |
-| `/localization/odometry` | `nav_msgs/msg/Odometry` | 里程计话题 | `local_planner.odom_topic` |
-| `/cloud_nonground` | `sensor_msgs/msg/PointCloud2` | 局部/全局动态障碍输入点云 | `perception_3d_local.lidar.topic`、`perception_3d_global.lidar.topic` |
-
-如果你的定位或点云话题名称不同，修改：
-
-```text
-src/dddmr_p2p_move_base/config/p2p_move_base_localization.yaml
-```
-
-## 编译（Release + CUDA/CPU）
-
-在本仓库内构建独立 overlay。必须同时构建 `p2p_move_base`，否则新 overlay
-只会更新库，不会安装两份已设为 `compute_backend: cuda` 的 YAML，导航仍会
-沿用旧安装里的 CPU 默认配置。
+准备同一坐标系下的 `GlobalMap.pcd` 和 `GroundMap.pcd`，放在同一目录。启动前先启动底盘、传感器和定位。使用 FAST-LIO2 定位时，在定位终端加载 `slam_ws`，将 `map_path` 指向 `GlobalMap.pcd`。
 
 ```bash
-cd /home/robot/navigation_ws/src/dddmr_navigation-for-Ackerman
-source /opt/ros/humble/setup.bash
-source /home/robot/navigation_ws/install/setup.bash
+source ~/slam_ws/install/setup.bash
 
-colcon --log-base "$PWD/log/mppi_cuda_integration/colcon" build \
-  --base-paths src/dddmr_local_map \
-               src/dddmr_local_planner/local_planner \
-               src/dddmr_p2p_move_base \
-  --build-base "$PWD/log/mppi_cuda_integration/build" \
-  --install-base "$PWD/log/mppi_cuda_integration/install" \
-  --packages-select dddmr_local_map local_planner p2p_move_base \
-  --parallel-workers 4 \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release \
-               -DBUILD_TESTING=OFF \
-               -DMPPI_ENABLE_CUDA=ON
-
-source log/mppi_cuda_integration/install/setup.bash
+MAP_DIR="$HOME/map/hesai_sim_close"  # 换成实际地图目录
+ROBOT=diff_drive                   # 阿克曼车使用 ackermann
+ros2 launch localizer hesai_localization.launch.py \
+  robot:="$ROBOT" use_namespace:=true map_path:="$MAP_DIR/GlobalMap.pcd" use_sim:=false
 ```
 
-CUDA 后端按 `CMAKE_CUDA_ARCHITECTURES` 编译（默认 87 / Orin），使用双精度、
-`--ftz=false`、精确 div/sqrt，不启用 fast math。两份配置
-`src/dddmr_p2p_move_base/config/p2p_move_base_localization.yaml` 与
-`p2p_move_base_grid_localization.yaml` 已经写入 `compute_backend: cuda`。
-
-后端参数在节点初始化时读取，修改后重启生效。在实际加载的 YAML 中将
-`compute_backend` 设为 `cpu` 即可使用 CPU，已有 CUDA 构建无需重编译。
-如果修改仓库内的源 YAML，请重新构建 `p2p_move_base` 以安装配置。
-
-以下是可选的 CPU-only 构建；启动时仍需显式加载 `compute_backend: cpu` 的配置：
+在导航终端将 `map_path` 指向**地图目录**，并使用与定位一致的车型和命名空间。
 
 ```bash
-source /opt/ros/humble/setup.bash
-source /home/robot/navigation_ws/install/setup.bash
-source "$PWD/log/mppi_cuda_integration/install/setup.bash"
+source ~/navigation_ws/install/setup.bash
 
-colcon --log-base "$PWD/log/mppi_cuda_integration_cpu/colcon" build \
-  --base-paths src/dddmr_local_planner/local_planner \
-  --build-base "$PWD/log/mppi_cuda_integration_cpu/build" \
-  --install-base "$PWD/log/mppi_cuda_integration_cpu/install" \
-  --packages-select local_planner --parallel-workers 4 \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release \
-               -DBUILD_TESTING=OFF \
-               -DMPPI_ENABLE_CUDA=OFF
-
-source log/mppi_cuda_integration_cpu/install/setup.bash
+MAP_DIR="$HOME/map/hesai_sim_close"
+ROBOT=diff_drive
+ros2 launch p2p_move_base p2p_move_base_navigation.launch.py \
+  robot:="$ROBOT" namespace:="$ROBOT" planner:=grid \
+  map_path:="$MAP_DIR" use_sim:=false
 ```
 
-CUDA 配置但设备/内核不可用时，`MppiCudaScoringError` 会显式报错、清零命令并
-终止本周期，不会静默回退 CPU。
-
-## 启动方式
-
-```bash
-cd ~/nav26_ws
-source /opt/ros/humble/setup.bash
-source install/setup.bash
-
-ros2 launch p2p_move_base p2p_move_base_localization.launch.py \
-  map_dir:=/home/robot/map/hesai_sim/GlobalMap.pcd \
-  ground_dir:=/home/robot/map/hesai_sim/GroundMap.pcd \
-  use_sim:=false
-```
-
-播放rosbag或仿真时：
-
-```bash
-ros2 launch p2p_move_base p2p_move_base_localization.launch.py \
-  map_dir:=/home/robot/map/hesai_sim/GlobalMap.pcd \
-  ground_dir:=/home/robot/map/hesai_sim/GroundMap.pcd \
-  use_sim:=true
-```
-
-## Web 控制台
-
-新增 `dddmr_web_control` 网页控制台，可在浏览器中查看 3D 地图、建图状态、系统资源占用，并下发初始位姿和导航目标点。
-
-启动网页控制台：
-
-```bash
-ros2 launch dddmr_web_control web_control.launch.py use_sim:=false
-```
-
-仿真或 rosbag 环境可以统一：
-
-```bash
-ros2 launch dddmr_web_control web_control.launch.py use_sim:=true
-```
-
-启动后在浏览器访问：
-
-```text
-http://<机器人IP>:8080
-```
-
-### Web 控制台话题
-
-导航页面默认订阅：
-
-| 话题 | 类型 | 用途 |
-| --- | --- | --- |
-| `/localization/global_map` | `sensor_msgs/msg/PointCloud2` | 定位全局地图 |
-| `mapcloud` | `sensor_msgs/msg/PointCloud2` | 导航点云层 |
-| `/weighted_ground` | `sensor_msgs/msg/PointCloud2` | 可选目标点的地面点云 |
-| `/localization/odometry` | `nav_msgs/msg/Odometry` | 小车实时位姿 |
-| `/global_path` | `nav_msgs/msg/Path` | 规划路径，默认由 `path_topics` 指定 |
-| `/p2p_move_base/_action/status` | `action_msgs/msg/GoalStatusArray` | 导航状态，用于到达目标后自动清除目标箭头和路径 |
-
-建图页面默认订阅：
-
-| 话题 | 类型 | 用途 |
-| --- | --- | --- |
-| `/lio_sam/mapping/map_global` | `sensor_msgs/msg/PointCloud2` | 建图全局地图 |
-| `/lio_sam/mapping/ground_cloud_global` | `sensor_msgs/msg/PointCloud2` | 建图地面点 |
-| `/lio_sam/mapping/path` | `nav_msgs/msg/Path` | 建图路径 |
-| `/lio_sam/mapping/odometry` | `nav_msgs/msg/Odometry` | 建图里程计位姿 |
-
-网页中的 `Start` / `Stop` 按钮会由 `dddmr_web_control` 节点统一管理以下 launch：
-
-| 目标 | 启动命令 |
+| 参数 | 作用 |
 | --- | --- |
-| Localization | `ros2 launch lio_sam_hesai localization_with_nonground.launch.py use_sim:=<use_sim> use_rviz:=false` |
-| Navigation | `ros2 launch p2p_move_base p2p_move_base_localization.launch.py use_sim:=<use_sim>` |
-| Mapping | `ros2 launch lio_sam_hesai mapping.launch.py use_sim:=<use_sim> use_rviz:=false` |
+| `planner` | `grid` 启动多层栅格规划器（默认），`original` 启动原版全局规划器。 |
+| `robot` | `diff_drive` 或 `ackermann` 加载对应的车体、控制和话题配置。`configured` 使用 YAML 配置，车型命名空间仍会选择对应车型。 |
+| `raw_route_backend` | `auto` 使用配置中的后端。当前两种车型的 `grid` 配置均选择 `graph_a_star`。可用 `raw_route_backend:=hybrid_a_star` 显式切换。 |
+| `use_rviz` | 默认 `false`。使用 RViz 时可传入 `use_rviz:=true` 和适配当前命名空间的 `rviz_config`。 |
+| `use_sim` | 仿真或使用 `ros2 bag play … --clock` 时，定位和导航都设为 `true`，并使用同一 `/clock`。 |
 
-## Ackermann 相关参数
+以上命令使用下列接口，表中的 `{robot}` 为车型命名空间。
 
-主要参数在：
+| 接口 | 类型或用途 |
+| --- | --- |
+| `map` → `{robot}/base_link` → `{robot}/lidar_link` | TF 必须能查询地图到车体及车体到雷达的变换。 |
+| `/{robot}/localization/current_lidar` | `sensor_msgs/msg/PointCloud2`，定位侧发布的地图坐标系雷达点云。 |
+| `/{robot}/odom` | `nav_msgs/msg/Odometry`，提供底盘速度反馈。 |
+| `/{robot}/p2p_move_base` | `dddmr_sys_core/action/PToPMoveBase`，点到点导航目标。 |
+| `/{robot}/cmd_vel` | 独立导航模式的底盘速度输出。 |
 
-```text
-src/dddmr_p2p_move_base/config/p2p_move_base_localization.yaml
+配置入口为 [grid 导航 YAML](src/dddmr_p2p_move_base/config/p2p_move_base_grid_localization.yaml)、[original 导航 YAML](src/dddmr_p2p_move_base/config/p2p_move_base_localization.yaml) 和 [车型配置](src/dddmr_p2p_move_base/config/mppi_vehicle_profiles.yaml)。使用车型配置时，launch 会重写所选车型的 TF 帧、话题和部分规划参数。
+
+### 离线地形与地图缓存
+
+`grid` 模式根据 `GroundMap.pcd` 重建多层地面，并从 `GlobalMap.pcd` 提取静态障碍。启动时会尝试读取地图目录中的 `GridMap.bin`。缓存缺失或校验失败时，会根据有效的地图点云重建。
+
+可在启动导航之前，使用同一套规划器预生成地图缓存 `GridMap.bin` 和可视化网格 `GridMapMesh.wcb1`。离线工具使用自己的命令行参数，调整地形配置后应同步构建参数。
+
+```bash
+MAP_DIR="$HOME/map/hesai_sim_close"
+ros2 run grid_global_planner build_offline_grid_map --map-dir "$MAP_DIR" --global-downsample 0.15
 ```
 
-`max_steer` 与最小转弯半径相关，常用关系：
+独立 MLS 地形模式以真实点云观测构建支撑面，RViz 灰色线框显示被拒绝或仅观测到的测量层。MLS 参数、支撑证据和可视化说明详见栅格全局规划器文档。 [栅格全局规划器文档](src/dddmr_grid_global_planner/README.md)
 
-```text
-max_steer = atan(wheelbase / min_turning_radius)
-max_angular_velocity ~= max_linear_speed / min_turning_radius
+<details>
+<summary>2026-11-10 独立 GroundMap 测量记录</summary>
+
+该次验收使用 `0.20 m` 细栅格和 `0.35 m` 实测邻域，仅在点数、采样间隙或支撑凸包证据不足时允许一次同层扩展，扩展半径为 `0.45 m`。
+
+- `14,-128` 从 3 个点恢复为 9 个点，拟合高度约 `1.352526 m`，RMS 约 `0.046613 m`。最大正残差约 `0.075658 m`，低于这次验收使用的 `0.08 m` 障碍高度差门限。
+- `14,-130` 保持 `0.35 m` 邻域内的 5 点拟合。
+- `20,-140` 因 RMS 过高被拒绝，`27,-130` 因本格凹陷被拒绝。两格均未生成受支撑的上层节点。
+
+</details>
+
+## TARE 自主探索
+
+探索依赖建图侧的 `/pgo/base_odom`、`/pgo/current_lidar`、`map` 到 `{robot}/mapping_base_link` 的 TF，以及底盘 `/{robot}/odom`。先启动对应车型的建图，待这些输入可用后在另一终端启动探索。
+
+```bash
+# 建图终端
+source ~/slam_ws/install/setup.bash
+ros2 launch pgo hesai_mapping.launch.py robot:=diff_drive use_sim:=false
 ```
+
+```bash
+# 探索终端
+source ~/navigation_ws/install/setup.bash
+ros2 launch p2p_move_base p2p_move_base_exploration.launch.py \
+  robot:=diff_drive use_sim:=false
+```
+
+两条命令的 `robot` 参数须一致。探索 launch 启动近场和扩展地形分析、TARE 选点、P2P 桥接与 MPPI 控制。`tare_to_p2p_bridge` 将 `/way_point` 转为 P2P 导航目标。当前 `kAutoStart: true`，输入就绪后会自动探索。配置见 [TARE 参数](src/dddmr_p2p_move_base/config/tare_exploration.yaml) 和 [探索控制参数](src/dddmr_p2p_move_base/config/p2p_move_base_exploration.yaml)。
+
+## 双车协同与 Web 控制台
+
+同一 ROS 域联调时，两辆车各启动一个车端 launch，地面站启动协调器。下面三条命令分别在各自的终端运行。车端终端先加载 `slam_ws/install/setup.bash`，再加载 `navigation_ws/install/local_setup.bash`，使进程代理能找到定位、建图和导航包。协调器终端加载 `navigation_ws/install/setup.bash` 即可。
+
+```bash
+ros2 launch dddmr_coop_navigation coop_vehicle.launch.py robot:=diff_drive
+ros2 launch dddmr_coop_navigation coop_vehicle.launch.py robot:=ackermann
+ros2 launch dddmr_coop_navigation coop_coordinator.launch.py
+```
+
+Web 控制台由外部工作区 `web_ws` 的 `web_control` 包提供。Web launch 默认会启动协调器。如果已按上面的命令启动协调器，使用 `start_coordinator:=false`。
+
+```bash
+source ~/slam_ws/install/setup.bash
+source ~/navigation_ws/install/local_setup.bash
+source ~/web_ws/install/local_setup.bash
+ros2 launch web_control web_control.launch.py start_coordinator:=false
+```
+
+在地面站浏览器访问 `http://localhost:8080`。仿真时，车端、协调器和 Web 的 launch 使用 `use_sim_time:=true`。
+
+车端进程代理负责启动定位、导航、建图和探索。协同导航使用 `cooperative:=true planner:=grid`，速度指令经 `/{robot}/coop/cmd_vel_nav` 交给 `motion_guard`，再由它发布到 `/{robot}/cmd_vel`。分布式部署使用各车的 Fast DDS 和 DDS Router 配置。 [双车部署说明](src/dddmr_coop_navigation/README.md#双设备)
 
 ## 更新日志
+
+### 2026-12-09
+
+- 接入 TARE 三维探索，新增地形分析、探索选点和 P2P 桥接。
+- 双车协调器、速度仲裁、对端障碍桥接和进程代理迁移至 C++，探索桥接也改为 C++。
+- 改进栅格地图构建与缓存、P2P 规划重试及目标处理，并修正实车启动 TF。
 
 ### 2026-11-10
 
