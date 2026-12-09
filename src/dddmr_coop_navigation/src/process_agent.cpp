@@ -499,7 +499,7 @@ private:
     }
     if (target == "exploration") {
       return {
-        {"p2p_move_base", "p2p_move_base_exploration.launch.py", "robot:=" + robot_,
+        {"tare_planner", "tare_exploration.launch.py", "robot:=" + robot_,
          "cooperative:=true", "use_rviz:=false", use_sim},
         "", ""};
     }

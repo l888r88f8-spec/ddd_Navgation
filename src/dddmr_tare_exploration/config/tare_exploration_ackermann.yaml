@@ -1,0 +1,35 @@
+# 阿克曼车（Hunter SE）TARE 自主探索覆写参数
+# 由 tare_exploration.launch.py 在 tare_exploration.yaml 基础上按 robot:=ackermann 合并加载。
+# 实测基线：base_contact_height = 0.296 m，雷达距地 0.680 m，车体包络 0.88 m × 0.64 m × 0.85 m（inscribed_radius = 0.52 m，R_min ≈ 1.62 m）。
+
+tare_planner_node:
+  ros__parameters:
+    # 阿克曼需要更长前瞻以平滑转向与巡航
+    kLookAheadDistance: 6.0
+
+    # 保持较高雷达视野对应的表面与 Frontier 聚类阈值
+    kFrontierClusterMinSize: 25
+    kSurfaceCloudDwzLeafSize: 0.4
+
+    # KeyposeGraph 碰撞半径对齐阿克曼外接圆半径（0.52 m + 裕度），避免全局回溯穿过不可达窄缝
+    keypose_graph/kAddEdgeCollisionCheckRadius: 0.55
+
+    # ViewPointManager：40x40 × 1.0 m（局部范围 40 m × 40 m，kCellSize = 8.0 m），比 1.2 m 更易沿通道中心线生成平滑局部路径
+    # 视点碰撞半径 0.68 m（直径 1.36 m），对齐车宽 0.64 m + MPPI 两侧 0.20 m 裕度 + 转向扫掠余量，过滤物理上难以进出/掉头的极窄通道
+    viewpoint_manager/number_x: 40
+    viewpoint_manager/number_y: 40
+    viewpoint_manager/resolution_x: 1.0
+    viewpoint_manager/resolution_y: 1.0
+
+    # 视点高度匹配阿克曼 base_odom（0.296 m）：|0.55 - 0.296| = 0.254 m < kConnectivityHeightDiffThr (0.35 m)
+    kConnectivityHeightDiffThr: 0.35
+    kViewPointHeightFromTerrain: 0.55
+    kViewPointCollisionMargin: 0.68
+    kViewPointCollisionMarginZPlus: 0.50    # 检到离地 1.05 m（覆盖车顶 0.85 m + 裕度）
+    kViewPointCollisionMarginZMinus: 0.30   # 检到离地 0.25 m
+
+    # 维持既有大视野覆盖与探索完成阈值
+    kCoverageDilationRadius: 1.0
+    kMinAddPointNumSmall: 40
+    kMinAddPointNumBig: 60
+    kMinAddFrontierPointNum: 20

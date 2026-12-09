@@ -1,5 +1,5 @@
 # 车型规划策略与独立评分模型配置
-# 由 p2p_move_base_navigation.launch.py 与 p2p_move_base_exploration.launch.py
+# 由 p2p_move_base_navigation.launch.py 与 tare_exploration.launch.py
 # 按 robot:=ackermann|diff_drive 加载：
 # - global_planner: 按车型切换全局搜索后端（grid_global_planner / global_planner）
 # - mppi: 按车型与场景（grid / original / exploration）切换运动学限制、采样参数与完整评分模型
@@ -140,7 +140,12 @@ ackermann:
       wz_std: 0.08
     exploration:
       vx_max: 2.0
-      wz_std: 0.08
+      wz_std: 0.20
+      prediction_horizon_sec: 3.0
+      ObstaclesCritic:
+        repulsion_weight: 1.8
+        inflation_radius: 1.8
+        trajectory_point_step: 2
 
 diff_drive:
   cuboid:

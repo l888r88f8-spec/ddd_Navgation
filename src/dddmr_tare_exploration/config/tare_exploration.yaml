@@ -16,7 +16,7 @@ tare_planner_node:
     pub_waypoint_topic_: /way_point
     pub_momentum_activation_count_topic_: /momentum_activation_count
 
-    # 探索流程与 Ackermann 前瞻适配
+    # 公共基础探索参数（车型差异项由 tare_exploration_{diff_drive,ackermann}.yaml 覆写）
     kAutoStart: true
     kRushHome: true
     kUseTerrainHeight: true
@@ -70,7 +70,7 @@ tare_planner_node:
     keypose_graph/kAddEdgeCollisionCheckRadius: 0.45
     keypose_graph/kAddEdgeCollisionCheckPointNumThr: 1
 
-    # ViewPointManager（匹配 Hunter SE 车体碰撞半径与高度）
+    # ViewPointManager（基础默认值；各车型碰撞半径、网格分辨率与视点高度由 tare_exploration_{diff_drive,ackermann}.yaml 覆写）
     viewpoint_manager/number_x: 40
     viewpoint_manager/number_y: 40
     viewpoint_manager/number_z: 1

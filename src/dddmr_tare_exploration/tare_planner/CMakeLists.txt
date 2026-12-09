@@ -149,6 +149,15 @@ install(DIRECTORY config/
 install(DIRECTORY data/
         DESTINATION share/${PROJECT_NAME}
       )
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../config/
+        DESTINATION share/${PROJECT_NAME}/config
+      )
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../launch/
+        DESTINATION share/${PROJECT_NAME}/launch
+      )
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../rviz/
+        DESTINATION share/${PROJECT_NAME}/rviz
+      )
 
 ament_package()
 

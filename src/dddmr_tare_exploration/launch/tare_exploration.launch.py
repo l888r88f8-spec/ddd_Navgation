@@ -25,7 +25,7 @@ def _merge_nested_dict(target, overrides):
             target[parameter] = value
 
 
-def configure_vehicle(context, config_path):
+def configure_vehicle(context, config_path, tare_config_path, profiles_path):
     robot = LaunchConfiguration('robot').perform(context)
     cooperative = LaunchConfiguration('cooperative').perform(context) == 'true'
     cmd_vel_topic = f'/{robot}/coop/cmd_vel_nav' if cooperative else f'/{robot}/cmd_vel'
@@ -37,8 +37,7 @@ def configure_vehicle(context, config_path):
         'odom_topic': f'/{robot}/odom',
         'cmd_vel_topic': cmd_vel_topic,
     })
-    profiles_path = Path(config_path).with_name('mppi_vehicle_profiles.yaml')
-    profile = yaml.safe_load(profiles_path.read_text(encoding='utf-8'))[robot]
+    profile = yaml.safe_load(Path(profiles_path).read_text(encoding='utf-8'))[robot]
     if profile.get('cuboid'):
         _merge_nested_dict(
             settings['/**']['ros__parameters'].setdefault('cuboid', {}),
@@ -49,9 +48,18 @@ def configure_vehicle(context, config_path):
     for overrides in (mppi_profile['common'], mppi_profile.get('exploration', {})):
         _merge_nested_dict(mppi, overrides)
 
+    tare_settings = yaml.safe_load(Path(tare_config_path).read_text(encoding='utf-8'))
+    tare_vehicle_path = Path(tare_config_path).with_name(f'tare_exploration_{robot}.yaml')
+    tare_vehicle_overrides = yaml.safe_load(tare_vehicle_path.read_text(encoding='utf-8')) or {}
+    _merge_nested_dict(tare_settings, tare_vehicle_overrides)
+
+    vehicle_height = '0.75' if robot == 'diff_drive' else '0.90'
+
     directory = tempfile.TemporaryDirectory(prefix='dddmr_exploration_')
     rewritten_config = Path(directory.name) / 'exploration.yaml'
     rewritten_config.write_text(yaml.safe_dump(settings), encoding='utf-8')
+    rewritten_tare_config = Path(directory.name) / f'tare_exploration_{robot}.yaml'
+    rewritten_tare_config.write_text(yaml.safe_dump(tare_settings), encoding='utf-8')
 
     def remove_config(_context):
         directory.cleanup()
@@ -59,11 +67,14 @@ def configure_vehicle(context, config_path):
     return [
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_config)])),
         SetLaunchConfiguration('active_exploration_config', str(rewritten_config)),
+        SetLaunchConfiguration('active_tare_config', str(rewritten_tare_config)),
+        SetLaunchConfiguration('active_vehicle_height', vehicle_height),
         SetLaunchConfiguration('active_exploration_cmd_vel', cmd_vel_topic),
     ]
 
 
 def generate_launch_description():
+    tare_share_dir = get_package_share_directory('tare_planner')
     p2p_share_dir = get_package_share_directory('p2p_move_base')
 
     use_sim = LaunchConfiguration('use_sim')
@@ -76,27 +87,36 @@ def generate_launch_description():
     registered_scan = '/pgo/current_lidar'
 
     exploration_config = os.path.join(
-        p2p_share_dir,
+        tare_share_dir,
         'config',
         'p2p_move_base_exploration.yaml',
     )
     terrain_analysis_config = os.path.join(
-        p2p_share_dir,
+        tare_share_dir,
         'config',
         'terrain_analysis.yaml',
     )
     tare_config = os.path.join(
-        p2p_share_dir,
+        tare_share_dir,
         'config',
         'tare_exploration.yaml',
     )
-    default_rviz_config = os.path.join(
+    profiles_config = os.path.join(
         p2p_share_dir,
+        'config',
+        'mppi_vehicle_profiles.yaml',
+    )
+    default_rviz_config = os.path.join(
+        tare_share_dir,
         'rviz',
-        'p2p_move_base_exploration.rviz',
+        'tare_exploration.rviz',
     )
     active_exploration_config = LaunchConfiguration(
         'active_exploration_config', default=exploration_config)
+    active_tare_config = LaunchConfiguration(
+        'active_tare_config', default=tare_config)
+    active_vehicle_height = LaunchConfiguration(
+        'active_vehicle_height', default='0.75')
     active_exploration_cmd_vel = LaunchConfiguration(
         'active_exploration_cmd_vel', default='/diff_drive/cmd_vel')
     fastdds_profile = EnvironmentVariable(
@@ -135,7 +155,10 @@ def generate_launch_description():
             description='Path to the RViz configuration file.',
         ),
         SetEnvironmentVariable('RCUTILS_COLORIZED_OUTPUT', '1'),
-        OpaqueFunction(function=configure_vehicle, args=[exploration_config]),
+        OpaqueFunction(
+            function=configure_vehicle,
+            args=[exploration_config, tare_config, profiles_config],
+        ),
 
         # 1. 近场 3D 地形与坡道可通行性分析 (/terrain_map)
         Node(
@@ -149,7 +172,10 @@ def generate_launch_description():
                 ('/state_estimation', base_odometry),
                 ('/registered_scan', registered_scan),
             ],
-            parameters=[terrain_analysis_config, {'use_sim_time': use_sim}],
+            parameters=[terrain_analysis_config, {
+                'use_sim_time': use_sim,
+                'vehicleHeight': ParameterValue(active_vehicle_height, value_type=float),
+            }],
         ),
 
         # 2. 扩展范围地形分析 (/terrain_map_ext)
@@ -172,7 +198,7 @@ def generate_launch_description():
                 'clearingDis': 30.0,
                 'useSorting': False,
                 'quantileZ': 0.1,
-                'vehicleHeight': 0.9,
+                'vehicleHeight': ParameterValue(active_vehicle_height, value_type=float),
                 'voxelPointUpdateThre': 100,
                 'voxelTimeUpdateThre': 2.0,
                 'lowerBoundZ': -2.5,
@@ -186,7 +212,7 @@ def generate_launch_description():
             }],
         ),
 
-        # 3. TARE 分层 3D 自主探索选点器
+        # 3. TARE 分层 3D 自主探索选点器（按 robot 合并车型参数）
         Node(
             package='tare_planner',
             executable='tare_planner_node',
@@ -194,7 +220,7 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             additional_env=fastdds_env,
-            parameters=[tare_config, {
+            parameters=[active_tare_config, {
                 'use_sim_time': use_sim,
                 'sub_state_estimation_topic_': base_odometry,
                 'sub_registered_scan_topic_': registered_scan,
