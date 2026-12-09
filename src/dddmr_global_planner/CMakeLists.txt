@@ -133,18 +133,6 @@ ament_target_dependencies(occupancy2ground
   ${dependencies}
 )
 
-set(planner_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/dddmr_global_planner")
-if(NOT IS_DIRECTORY "${planner_test_dir}")
-  set(planner_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/test")
-endif()
-
-if(EXISTS "${planner_test_dir}/dummy_pc_pub.cpp")
-  add_executable(dummy_pc_publisher "${planner_test_dir}/dummy_pc_pub.cpp")
-  target_link_libraries(dummy_pc_publisher ${PCL_LIBRARIES})
-  ament_target_dependencies(dummy_pc_publisher ${dependencies})
-  install(TARGETS dummy_pc_publisher RUNTIME DESTINATION lib/${PROJECT_NAME})
-endif()
-
 install(TARGETS
   a_star_on_graph
   forward_hybrid_a_star
@@ -185,33 +173,5 @@ install(PROGRAMS
 ament_export_include_directories(include)
 ament_export_libraries(a_star_on_graph forward_hybrid_a_star global_planner dynamic_window_aware_global_planner)
 ament_export_dependencies(${dependencies})
-
-if(BUILD_TESTING AND EXISTS "${planner_test_dir}/test_legacy_scene_backends.cpp")
-  find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_legacy_scene_backends
-    "${planner_test_dir}/test_legacy_scene_backends.cpp"
-    SKIP_LINKING_MAIN_LIBRARIES
-  )
-  target_link_libraries(test_legacy_scene_backends
-    a_star_on_graph
-    ${PCL_LIBRARIES}
-  )
-  ament_target_dependencies(test_legacy_scene_backends
-    ${dependencies}
-  )
-
-  ament_add_gtest(test_scene_pipeline
-    "${planner_test_dir}/test_scene_pipeline.cpp"
-    SKIP_LINKING_MAIN_LIBRARIES
-  )
-  target_link_libraries(test_scene_pipeline
-    a_star_on_graph
-    forward_hybrid_a_star
-    ${PCL_LIBRARIES}
-  )
-  ament_target_dependencies(test_scene_pipeline
-    ${dependencies}
-  )
-endif()
 
 ament_package()

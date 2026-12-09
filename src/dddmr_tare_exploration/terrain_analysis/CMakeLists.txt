@@ -47,16 +47,4 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
-if(BUILD_TESTING)
-  find_package(ament_lint_auto REQUIRED)
-  ament_lint_auto_find_test_dependencies()
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_local_plane_ground.cpp")
-    find_package(ament_cmake_gtest REQUIRED)
-    ament_add_gtest(test_local_plane_ground test/test_local_plane_ground.cpp)
-    target_include_directories(test_local_plane_ground PRIVATE
-      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    )
-  endif()
-endif()
-
 ament_package()

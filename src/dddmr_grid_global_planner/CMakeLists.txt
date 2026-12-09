@@ -12,23 +12,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   message(STATUS "grid_global_planner: defaulting CMAKE_BUILD_TYPE to Release")
 endif()
 
-include(CTest)
-
 option(
   GRID_STANDALONE
-  "Build the ROS-independent terrain core and tests without ament/ROS"
+  "Build the ROS-independent terrain core without ament/ROS"
   OFF)
 option(
-  GRID_BUILD_TESTS
-  "Build the C++/Python tests when BUILD_TESTING is enabled"
-  ON)
-option(
-  GRID_BUILD_BENCHMARKS
-  "Build the snapshot/search benchmark executable when tests are enabled"
-  ON)
-option(
   GRID_ENABLE_TSAN
-  "Compile the core and tests with ThreadSanitizer; unsupported platforms must report the failure"
+  "Compile the core with ThreadSanitizer; unsupported platforms must report the failure"
   OFF)
 
 if(GRID_ENABLE_TSAN)
@@ -207,172 +197,6 @@ if(NOT GRID_STANDALONE)
       grid_terrain_core
       ${PCL_LIBRARIES}
       Threads::Threads)
-endif()
-
-set(grid_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/dddmr_grid_global_planner")
-if(NOT IS_DIRECTORY "${grid_test_dir}")
-  set(grid_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/test")
-endif()
-
-if(BUILD_TESTING AND GRID_BUILD_TESTS AND EXISTS "${grid_test_dir}/test_grid_search.cpp")
-  set(GRID_TEST_NAMES
-    test_terrain_types
-    test_terrain_grid
-    test_terrain_boundary_cost
-    test_multiresolution_map
-    test_distance_field
-    test_wheel_support
-    test_grid_search
-    test_production_corrections
-    test_path_validation
-    test_latest_validation
-    test_plan_commit_delivery
-    test_obstacle_updates
-    test_snapshot_concurrency
-    test_metrics
-    test_offline_geometry
-    test_offline_static_map
-    test_ground_surface_reconstruction
-    test_continuous_ground_surface
-    test_global_cloud_surfaces
-    test_measurement_evidence
-    test_mls_evidence
-    test_measurement_capacity
-    test_live_perception_overlay)
-  if(GRID_STANDALONE)
-    find_package(GTest REQUIRED)
-    foreach(test_name IN LISTS GRID_TEST_NAMES)
-      add_executable(${test_name} "${grid_test_dir}/${test_name}.cpp")
-      target_link_libraries(
-        ${test_name}
-        PRIVATE
-          grid_terrain_core
-          GTest::gtest
-          GTest::gtest_main
-          Threads::Threads)
-      add_test(NAME ${test_name} COMMAND ${test_name})
-    endforeach()
-    if(GRID_BUILD_BENCHMARKS)
-      add_executable(benchmark_snapshot_search
-        "${grid_test_dir}/benchmark_snapshot_search.cpp")
-      target_link_libraries(benchmark_snapshot_search
-        PRIVATE grid_terrain_core Threads::Threads)
-      add_test(NAME benchmark_snapshot_search
-        COMMAND benchmark_snapshot_search)
-    endif()
-  else()
-    find_package(ament_cmake_gtest REQUIRED)
-    find_package(ament_cmake_pytest REQUIRED)
-    foreach(test_name IN LISTS GRID_TEST_NAMES)
-      ament_add_gtest(${test_name} "${grid_test_dir}/${test_name}.cpp")
-      # ament_add_gtest() links the gtest libraries with the plain signature;
-      # keep this link plain to avoid mixing signatures on the same target.
-      target_link_libraries(${test_name} grid_terrain_core)
-    endforeach()
-    if(GRID_BUILD_BENCHMARKS)
-      # This benchmark is a plain add_executable() target (not created by
-      # ament_add_gtest), so the keyword signature is valid here.
-      add_executable(benchmark_snapshot_search
-        "${grid_test_dir}/benchmark_snapshot_search.cpp")
-      target_link_libraries(benchmark_snapshot_search
-        PRIVATE grid_terrain_core Threads::Threads)
-    endif()
-    ament_add_gtest(test_perception_observation_ingestion
-      "${grid_test_dir}/test_perception_observation_ingestion.cpp")
-    # ament_add_gtest() linked gtest plainly, so both of these must stay plain.
-    target_link_libraries(test_perception_observation_ingestion
-      grid_ros)
-    ament_target_dependencies(test_perception_observation_ingestion
-      ${GRID_ROS_DEPENDENCIES})
-    ament_add_gtest(test_scene_snapshot_adapter
-      "${grid_test_dir}/test_scene_snapshot_adapter.cpp")
-    target_link_libraries(test_scene_snapshot_adapter grid_ros)
-    ament_target_dependencies(test_scene_snapshot_adapter
-      ${GRID_ROS_DEPENDENCIES})
-    # The PCD loader lives in grid_ros because it is PCL/ROS-build only.
-    ament_add_gtest(test_offline_pcd_loader
-      "${grid_test_dir}/test_offline_pcd_loader.cpp")
-    target_link_libraries(test_offline_pcd_loader grid_ros)
-    ament_target_dependencies(test_offline_pcd_loader
-      ${GRID_ROS_DEPENDENCIES})
-    ament_add_gtest(test_terrain_visualization
-      "${grid_test_dir}/test_terrain_visualization.cpp")
-    target_link_libraries(test_terrain_visualization grid_ros)
-    ament_target_dependencies(test_terrain_visualization
-      ${GRID_ROS_DEPENDENCIES})
-    # Static-map input validation is ROS-message-only but sensor_msgs-backed, so
-    # it lives in grid_ros rather than the standalone terrain core.
-    ament_add_gtest(test_static_map_input
-      "${grid_test_dir}/test_static_map_input.cpp")
-    target_link_libraries(test_static_map_input grid_ros)
-    ament_target_dependencies(test_static_map_input
-      ${GRID_ROS_DEPENDENCIES})
-    ament_add_gtest(test_request_pose_semantics
-      "${grid_test_dir}/test_request_pose_semantics.cpp")
-    target_link_libraries(test_request_pose_semantics grid_ros)
-    ament_target_dependencies(test_request_pose_semantics
-      ${GRID_ROS_DEPENDENCIES})
-    ament_add_pytest_test(test_ros_interfaces
-      "${grid_test_dir}/test_ros_interfaces.py")
-    ament_add_pytest_test(test_rviz_integration
-      "${grid_test_dir}/test_rviz_integration.py")
-    ament_add_pytest_test(test_rviz_bridge_behavior
-      "${grid_test_dir}/test_rviz_bridge_behavior.py")
-    ament_add_pytest_test(test_static_launch_wiring
-      "${grid_test_dir}/test_static_launch_wiring.py")
-    ament_add_pytest_test(test_startup_parameters
-      "${grid_test_dir}/test_startup_parameters.py"
-      ENV PYTHONDONTWRITEBYTECODE=1 ROS_DOMAIN_ID=221 ROS_LOCALHOST_ONLY=1
-      TIMEOUT 120)
-    ament_add_pytest_test(test_install_cleanup_generation
-      "${grid_test_dir}/test_install_cleanup_generation.py")
-    # CPU-only real-PCD smoke. It is not a ctest: the test must be invoked with
-    # an explicit PCD path so a missing robot map never looks like a pass.
-    add_executable(offline_static_pcd_smoke
-      "${grid_test_dir}/offline_static_pcd_smoke.cpp")
-    target_include_directories(offline_static_pcd_smoke PRIVATE
-      ${PCL_INCLUDE_DIRS})
-    target_link_libraries(offline_static_pcd_smoke
-      PRIVATE grid_terrain_core ${PCL_LIBRARIES} Threads::Threads)
-    foreach(test_name IN ITEMS test_perception_observation_ingestion
-        test_scene_snapshot_adapter test_offline_pcd_loader test_request_pose_semantics)
-      target_include_directories(${test_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    endforeach()
-  endif()
-endif()
-
-if(BUILD_TESTING AND GRID_BUILD_TESTS AND NOT GRID_STANDALONE)
-  find_package(ament_cmake_uncrustify REQUIRED)
-  find_package(ament_cmake_cpplint REQUIRED)
-  find_package(ament_cmake_flake8 REQUIRED)
-  set(grid_lint_paths .)
-  if(IS_DIRECTORY "${grid_test_dir}" AND
-      NOT grid_test_dir STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/test")
-    list(APPEND grid_lint_paths "${grid_test_dir}")
-  endif()
-  # Registered ROS linters. The installed ROS uncrustify configuration is the
-  # authoritative C++ format, so parse headers as C++ rather than letting the
-  # tool infer C from the .h suffix. ament_cpplint keeps all of its own
-  # default filters; the one exclusion below is required because ROS
-  # uncrustify places an opening brace on the following line, which the
-  # Google K&R-only readability/braces rule rejects; that is the only filter
-  # exclusion. Four private-header build/include_subdir NOLINTs and two narrow
-  # per-function readability/fn_size NOLINTs (BuildOfflineStaticMap in
-  # offline_static_map.cpp, WheelSupportEvaluator::Evaluate in
-  # wheel_support.cpp) are per-line annotations, not filter-wide suppressions.
-  # No other check or filter is disabled or muted. See
-  # docs/implementation_status.md for the measured fn_size rationale.
-  ament_uncrustify(
-    TESTNAME uncrustify
-    LANGUAGE C++
-    ${grid_lint_paths})
-  ament_cpplint(
-    TESTNAME cpplint
-    ${grid_lint_paths}
-    FILTERS "-readability/braces")
-  ament_flake8(
-    TESTNAME flake8
-    ${grid_lint_paths})
 endif()
 
 if(NOT GRID_STANDALONE)

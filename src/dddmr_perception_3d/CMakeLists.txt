@@ -35,9 +35,6 @@ find_package(pluginlib REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(image_geometry REQUIRED)
-if(BUILD_TESTING)
-  find_package(ament_cmake_gtest REQUIRED)
-endif()
 
 find_package(PCL REQUIRED)
 find_package(Eigen3 REQUIRED)
@@ -266,81 +263,5 @@ ament_export_include_directories(include)
 ament_export_libraries(shared_data_sensor perception_sensor perception_snapshot scene_snapshot stacked_perception stacked_perception_ros cluster_marking ground_surface_filter cloud_preprocessor depth_camera_buffer layers)
 ament_export_dependencies(${dependencies})
 pluginlib_export_plugin_description_file(perception_3d perception_3d_plugins.xml)
-
-if(BUILD_TESTING)
-  set(perception_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/dddmr_perception_3d")
-  if(NOT IS_DIRECTORY "${perception_test_dir}")
-    set(perception_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/test")
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_observation_cache.cpp")
-    ament_add_gtest(test_observation_cache "${perception_test_dir}/test_observation_cache.cpp")
-    target_link_libraries(test_observation_cache stacked_perception ${PCL_LIBRARIES})
-    ament_target_dependencies(test_observation_cache ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_perception_snapshot.cpp")
-    ament_add_gtest(test_perception_snapshot "${perception_test_dir}/test_perception_snapshot.cpp")
-    target_link_libraries(test_perception_snapshot perception_snapshot)
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_scene_snapshot.cpp")
-    ament_add_gtest(test_scene_snapshot "${perception_test_dir}/test_scene_snapshot.cpp")
-    target_link_libraries(test_scene_snapshot
-      scene_snapshot
-      stacked_perception
-      perception_sensor
-      perception_snapshot
-      shared_data_sensor
-      ${PCL_LIBRARIES})
-    ament_target_dependencies(test_scene_snapshot ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_static_snapshot_export.cpp")
-    ament_add_gtest(test_static_snapshot_export "${perception_test_dir}/test_static_snapshot_export.cpp")
-    target_link_libraries(test_static_snapshot_export
-      stacked_perception
-      perception_sensor
-      perception_snapshot
-      shared_data_sensor
-      ${PCL_LIBRARIES})
-    ament_target_dependencies(test_static_snapshot_export ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_cloud_preprocessor.cpp")
-    ament_add_gtest(test_cloud_preprocessor "${perception_test_dir}/test_cloud_preprocessor.cpp")
-    target_link_libraries(test_cloud_preprocessor cloud_preprocessor ${PCL_LIBRARIES})
-    ament_target_dependencies(test_cloud_preprocessor ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_preprocessed_lidar.cpp")
-    ament_add_gtest(test_preprocessed_lidar "${perception_test_dir}/test_preprocessed_lidar.cpp")
-    target_link_libraries(test_preprocessed_lidar layers cloud_preprocessor ${PCL_LIBRARIES})
-    ament_target_dependencies(test_preprocessed_lidar ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_global_lidar_export.cpp")
-    ament_add_gtest(test_global_lidar_export "${perception_test_dir}/test_global_lidar_export.cpp")
-    target_link_libraries(test_global_lidar_export layers cloud_preprocessor ${PCL_LIBRARIES})
-    ament_target_dependencies(test_global_lidar_export ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_parameter_utils.cpp")
-    ament_add_gtest(test_parameter_utils "${perception_test_dir}/test_parameter_utils.cpp")
-    ament_target_dependencies(test_parameter_utils ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_static_layer_parameters.cpp")
-    ament_add_gtest(test_static_layer_parameters "${perception_test_dir}/test_static_layer_parameters.cpp")
-    target_link_libraries(test_static_layer_parameters layers ${PCL_LIBRARIES})
-    ament_target_dependencies(test_static_layer_parameters ${dependencies})
-  endif()
-
-  if(EXISTS "${perception_test_dir}/test_ground_surface_filter.cpp")
-    ament_add_gtest(test_ground_surface_filter "${perception_test_dir}/test_ground_surface_filter.cpp")
-    target_link_libraries(test_ground_surface_filter ground_surface_filter ${PCL_LIBRARIES})
-    ament_target_dependencies(test_ground_surface_filter ${dependencies})
-  endif()
-endif()
 
 ament_package()

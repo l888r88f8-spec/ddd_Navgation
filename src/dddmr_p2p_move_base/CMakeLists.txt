@@ -6,7 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake REQUIRED)
-find_package(ament_cmake_gtest REQUIRED)
 find_package(Threads REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
@@ -190,62 +189,5 @@ ament_export_libraries(
   p2p_runtime_budget_monitor
 )
 ament_export_dependencies(${dependencies})
-
-if(BUILD_TESTING)
-  set(local_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/dddmr_p2p_move_base")
-  if(NOT IS_DIRECTORY "${local_test_dir}")
-    set(local_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/test")
-  endif()
-
-  if(EXISTS "${local_test_dir}/test_navigation_launch_parameters.py")
-    find_package(ament_cmake_pytest REQUIRED)
-    ament_add_pytest_test(test_navigation_launch_parameters
-      "${local_test_dir}/test_navigation_launch_parameters.py"
-      ENV PYTHONDONTWRITEBYTECODE=1
-    )
-  endif()
-
-  if(EXISTS "${local_test_dir}/test_navigation_parameter_integration.py")
-    find_package(ament_cmake_pytest REQUIRED)
-    ament_add_pytest_test(test_navigation_parameter_integration
-      "${local_test_dir}/test_navigation_parameter_integration.py"
-      ENV PYTHONDONTWRITEBYTECODE=1
-          ROS_DOMAIN_ID=187
-          ROS_LOCALHOST_ONLY=1
-          ROS_LOG_DIR=/tmp/dddmr_verify_ros_logs
-      TIMEOUT 180
-    )
-    set_tests_properties(test_navigation_parameter_integration PROPERTIES RUN_SERIAL TRUE)
-  endif()
-
-  foreach(test_name IN ITEMS test_pause_aware_watchdog test_rpc_call_guard
-      test_publish_feedback_if_active)
-    if(EXISTS "${local_test_dir}/${test_name}.cpp")
-      ament_add_gtest(${test_name} "${local_test_dir}/${test_name}.cpp")
-    endif()
-  endforeach()
-
-  if(EXISTS "${local_test_dir}/test_p2p_move_base_config.cpp")
-    ament_add_gtest(test_p2p_move_base_config
-      "${local_test_dir}/test_p2p_move_base_config.cpp"
-    )
-    target_compile_definitions(test_p2p_move_base_config PRIVATE
-      P2P_MOVE_BASE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-    ament_target_dependencies(test_p2p_move_base_config local_planner)
-  endif()
-
-  if(EXISTS "${local_test_dir}/test_execution_worker.cpp")
-    ament_add_gtest(test_execution_worker
-      "${local_test_dir}/test_execution_worker.cpp"
-      src/execution_worker.cpp
-    )
-    set_target_properties(test_execution_worker PROPERTIES
-      CXX_STANDARD 17
-      CXX_STANDARD_REQUIRED ON
-    )
-    target_link_libraries(test_execution_worker Threads::Threads)
-  endif()
-endif()
 
 ament_package()

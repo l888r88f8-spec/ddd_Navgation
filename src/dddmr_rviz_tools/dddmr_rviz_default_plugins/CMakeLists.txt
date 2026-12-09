@@ -40,7 +40,7 @@ else()
   endif()
 endif()
 
-find_package(Qt5 REQUIRED COMPONENTS Widgets Test)
+find_package(Qt5 REQUIRED COMPONENTS Widgets)
 
 find_package(geometry_msgs REQUIRED)
 
