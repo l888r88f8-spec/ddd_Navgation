@@ -163,6 +163,13 @@ namespace grid_global_planner
     // samples, and supersedes the old local smoothing pass where they conflict.
     // Disabled at the API level; the checked-in YAML opts in.
     ContinuousGroundSurfaceOptions continuous_ground;
+
+    // When true (default), retains full per-patch MeasurementEvidence provenance
+    // inside TerrainSnapshot for offline inspection and measurement-patch RViz
+    // debugging. Online mapping sets this to false to avoid ~150 ms of unused
+    // per-patch allocations, hashing, and validation without altering any node,
+    // connection, obstacle, or distance-field value.
+    bool retain_measurement_evidence {true};
   };
 
 // Build status. A failure never yields a partial or assumed-free snapshot.

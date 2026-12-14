@@ -908,4 +908,298 @@ bool SaveTerrainWcb1Mesh(
   return true;
 }
 
+bool SerializeCompactMapSnapshot(
+  const MapSnapshot & snapshot,
+  std::vector<std::uint8_t> * out_bytes)
+{
+  if (out_bytes == nullptr || !snapshot.IsReady() || snapshot.fine_terrain() == nullptr) {
+    return false;
+  }
+  const TerrainSnapshot & terrain = *snapshot.fine_terrain();
+  const ObstacleDistanceField * field = snapshot.distance_field().get();
+  const auto & nodes = terrain.nodes();
+  const auto & conns = terrain.connections();
+  const auto & meta = terrain.metadata();
+  if (meta.frame_id.size() > kMaxFrameIdLength ||
+    nodes.size() > kMaxSerializedNodes ||
+    conns.size() > kMaxSerializedConnections)
+  {
+    return false;
+  }
+
+  // Map node ID -> dense index for compact 4-byte connection endpoints.
+  bool contiguous_ids = true;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    if (nodes[i].id != static_cast<TerrainNodeId>(i + 1U)) {
+      contiguous_ids = false;
+      break;
+    }
+  }
+  std::unordered_map<TerrainNodeId, std::uint32_t> id_to_idx;
+  if (!contiguous_ids) {
+    id_to_idx.reserve(nodes.size());
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+      id_to_idx.emplace(nodes[i].id, static_cast<std::uint32_t>(i));
+    }
+  }
+
+  constexpr std::size_t kNodeWireBytes = 64U;
+  constexpr std::size_t kConnWireBytes = 9U;
+  out_bytes->clear();
+  out_bytes->reserve(
+    128U + meta.frame_id.size() + nodes.size() * kNodeWireBytes + conns.size() * kConnWireBytes);
+
+  auto append_raw = [out_bytes](const void * ptr, std::size_t len) {
+      const auto * p = static_cast<const std::uint8_t *>(ptr);
+      out_bytes->insert(out_bytes->end(), p, p + len);
+    };
+  auto append_pod = [&append_raw](const auto & v) {
+      append_raw(&v, sizeof(v));
+    };
+
+  const char magic[4] = {'G', 'M', 'S', '1'};
+  const std::uint32_t version = 1U;
+  append_raw(magic, 4U);
+  append_pod(version);
+  const std::uint32_t frame_len = static_cast<std::uint32_t>(meta.frame_id.size());
+  append_pod(frame_len);
+  append_raw(meta.frame_id.data(), frame_len);
+  append_pod(meta.resolution);
+  append_pod(meta.origin_x);
+  append_pod(meta.origin_y);
+  append_pod(meta.revision);
+  append_pod(meta.content_hash);
+  const std::uint64_t obs_ver = snapshot.obstacle_version();
+  append_pod(obs_ver);
+
+  ObstacleDistanceOptions dist_opts;
+  if (field != nullptr) {
+    dist_opts = field->options();
+  }
+  append_pod(dist_opts.truncation_distance_m);
+  const std::uint8_t dist_flags =
+    static_cast<std::uint8_t>(
+    (dist_opts.reject_unknown ? 1U : 0U) |
+    (dist_opts.reject_prohibited ? 2U : 0U));
+  append_pod(dist_flags);
+
+  const std::uint32_t n_nodes = static_cast<std::uint32_t>(nodes.size());
+  const std::uint32_t n_conns = static_cast<std::uint32_t>(conns.size());
+  append_pod(n_nodes);
+  append_pod(n_conns);
+
+  for (const TerrainNode & node : nodes) {
+    append_pod(node.id);
+    const std::int32_t cx = static_cast<std::int32_t>(node.cell.x);
+    const std::int32_t cy = static_cast<std::int32_t>(node.cell.y);
+    append_pod(cx);
+    append_pod(cy);
+    append_pod(node.representative.x);
+    append_pod(node.representative.y);
+    append_pod(node.representative.z);
+    const std::uint8_t status_b = static_cast<std::uint8_t>(node.status);
+    const std::uint8_t reason_b = static_cast<std::uint8_t>(node.reason);
+    append_pod(status_b);
+    append_pod(reason_b);
+
+    const ObstacleDistanceRecord * rec = (field != nullptr) ? field->FindRecord(node.id) : nullptr;
+    std::uint8_t static_state_b = static_cast<std::uint8_t>(ObstacleState::kUnknown);
+    std::uint8_t dyn_state_b = static_cast<std::uint8_t>(ObstacleState::kUnknown);
+    std::uint8_t rec_flags = 0U;
+    double dist_m = std::numeric_limits<double>::quiet_NaN();
+    double unk_dist_m = std::numeric_limits<double>::infinity();
+    if (rec != nullptr) {
+      static_state_b = static_cast<std::uint8_t>(rec->attributes.static_state);
+      dyn_state_b = static_cast<std::uint8_t>(rec->attributes.dynamic_state);
+      if (rec->distance_known) {rec_flags |= 1U << 0U;}
+      if (rec->nearest_known) {rec_flags |= 1U << 1U;}
+      if (rec->truncated) {rec_flags |= 1U << 2U;}
+      if (rec->clearance_guaranteed) {rec_flags |= 1U << 3U;}
+      if (rec->adjacent_unknown) {rec_flags |= 1U << 4U;}
+      if (rec->unknown_boundary) {rec_flags |= 1U << 5U;}
+      if (rec->local_unknown_influence) {rec_flags |= 1U << 6U;}
+      dist_m = rec->nearest_observed_distance_m;
+      unk_dist_m = rec->unknown_boundary_distance_m;
+    } else if (const auto * st = snapshot.static_obstacles().Find(node.id)) {
+      static_state_b = static_cast<std::uint8_t>(st->static_state);
+    }
+    append_pod(static_state_b);
+    append_pod(dyn_state_b);
+    append_pod(rec_flags);
+    append_pod(dist_m);
+    append_pod(unk_dist_m);
+  }
+
+  for (const TerrainConnection & conn : conns) {
+    std::uint32_t s_idx = 0U;
+    std::uint32_t t_idx = 0U;
+    if (contiguous_ids) {
+      s_idx = static_cast<std::uint32_t>(conn.source - 1U);
+      t_idx = static_cast<std::uint32_t>(conn.target - 1U);
+    } else {
+      const auto si = id_to_idx.find(conn.source);
+      const auto ti = id_to_idx.find(conn.target);
+      if (si == id_to_idx.end() || ti == id_to_idx.end()) {
+        return false;
+      }
+      s_idx = si->second;
+      t_idx = ti->second;
+    }
+    const std::uint8_t st_b = static_cast<std::uint8_t>(conn.status);
+    append_pod(s_idx);
+    append_pod(t_idx);
+    append_pod(st_b);
+  }
+  return true;
+}
+
+bool DeserializeCompactMapSnapshot(
+  const std::uint8_t * data,
+  std::size_t size,
+  std::shared_ptr<const MapSnapshot> * out_snapshot)
+{
+  if (data == nullptr || out_snapshot == nullptr || size < 16U) {
+    return false;
+  }
+  out_snapshot->reset();
+  std::size_t pos = 0U;
+  auto read_raw = [data, size, &pos](void * dst, std::size_t len) -> bool {
+      if (len > size - pos) {
+        return false;
+      }
+      std::memcpy(dst, data + pos, len);
+      pos += len;
+      return true;
+    };
+  auto read_pod = [&read_raw](auto * v) -> bool {
+      return read_raw(v, sizeof(*v));
+    };
+
+  char magic[4]{};
+  std::uint32_t version = 0U;
+  if (!read_raw(magic, 4U) || std::memcmp(magic, "GMS1", 4U) != 0 ||
+    !read_pod(&version) || version != 1U)
+  {
+    return false;
+  }
+
+  std::uint32_t frame_len = 0U;
+  if (!read_pod(&frame_len) || frame_len == 0U || frame_len > kMaxFrameIdLength) {
+    return false;
+  }
+  TerrainSnapshotMetadata meta;
+  meta.frame_id.resize(frame_len);
+  if (!read_raw(&meta.frame_id[0], frame_len) ||
+    !read_pod(&meta.resolution) ||
+    !read_pod(&meta.origin_x) ||
+    !read_pod(&meta.origin_y) ||
+    !read_pod(&meta.revision) ||
+    !read_pod(&meta.content_hash))
+  {
+    return false;
+  }
+  std::uint64_t obs_ver = 1U;
+  ObstacleDistanceOptions dist_opts;
+  std::uint8_t dist_flags = 0U;
+  std::uint32_t n_nodes = 0U;
+  std::uint32_t n_conns = 0U;
+  if (!read_pod(&obs_ver) ||
+    !read_pod(&dist_opts.truncation_distance_m) ||
+    !read_pod(&dist_flags) ||
+    !read_pod(&n_nodes) ||
+    !read_pod(&n_conns) ||
+    n_nodes == 0U || n_nodes > kMaxSerializedNodes ||
+    n_conns > kMaxSerializedConnections)
+  {
+    return false;
+  }
+  dist_opts.reject_unknown = (dist_flags & 1U) != 0U;
+  dist_opts.reject_prohibited = (dist_flags & 2U) != 0U;
+
+  std::vector<TerrainNode> nodes;
+  nodes.resize(n_nodes);
+  std::vector<ObstacleDistanceRecord> records;
+  records.resize(n_nodes);
+
+  for (std::uint32_t i = 0; i < n_nodes; ++i) {
+    TerrainNode & node = nodes[i];
+    std::int32_t cx = 0;
+    std::int32_t cy = 0;
+    std::uint8_t status_b = 0U;
+    std::uint8_t reason_b = 0U;
+    std::uint8_t static_state_b = 0U;
+    std::uint8_t dyn_state_b = 0U;
+    std::uint8_t rec_flags = 0U;
+    double dist_m = std::numeric_limits<double>::quiet_NaN();
+    double unk_dist_m = std::numeric_limits<double>::infinity();
+    if (!read_pod(&node.id) || !read_pod(&cx) || !read_pod(&cy) ||
+      !read_pod(&node.representative.x) ||
+      !read_pod(&node.representative.y) ||
+      !read_pod(&node.representative.z) ||
+      !read_pod(&status_b) || !read_pod(&reason_b) ||
+      !read_pod(&static_state_b) || !read_pod(&dyn_state_b) ||
+      !read_pod(&rec_flags) || !read_pod(&dist_m) || !read_pod(&unk_dist_m))
+    {
+      return false;
+    }
+    node.cell = FineCellIndex{static_cast<std::int64_t>(cx), static_cast<std::int64_t>(cy)};
+    node.status = static_cast<TerrainStatus>(status_b);
+    node.reason = static_cast<ProhibitedReason>(reason_b);
+    node.local_surface_index = 0;
+    if (node.status == TerrainStatus::kSupported) {
+      node.plane.valid = true;
+      node.plane.centroid = node.representative;
+      node.plane.normal = Vector3{0.0, 0.0, 1.0};
+      node.plane.offset = node.representative.z;
+      node.support.sample_count = 1U;
+    }
+
+    ObstacleDistanceRecord & rec = records[i];
+    rec.attributes.static_state = static_cast<ObstacleState>(static_state_b);
+    rec.attributes.dynamic_state = static_cast<ObstacleState>(dyn_state_b);
+    rec.distance_known = (rec_flags & (1U << 0U)) != 0U;
+    rec.nearest_known = (rec_flags & (1U << 1U)) != 0U;
+    rec.truncated = (rec_flags & (1U << 2U)) != 0U;
+    rec.clearance_guaranteed = (rec_flags & (1U << 3U)) != 0U;
+    rec.adjacent_unknown = (rec_flags & (1U << 4U)) != 0U;
+    rec.unknown_boundary = (rec_flags & (1U << 5U)) != 0U;
+    rec.local_unknown_influence = (rec_flags & (1U << 6U)) != 0U;
+    rec.distance_m = dist_m;
+    rec.nearest_observed_distance_m = dist_m;
+    rec.unknown_boundary_distance_m = unk_dist_m;
+  }
+
+  std::vector<TerrainConnection> conns;
+  conns.resize(n_conns);
+  for (std::uint32_t i = 0; i < n_conns; ++i) {
+    std::uint32_t s_idx = 0U;
+    std::uint32_t t_idx = 0U;
+    std::uint8_t st_b = 0U;
+    if (!read_pod(&s_idx) || !read_pod(&t_idx) || !read_pod(&st_b) ||
+      s_idx >= n_nodes || t_idx >= n_nodes)
+    {
+      return false;
+    }
+    conns[i].source = nodes[s_idx].id;
+    conns[i].target = nodes[t_idx].id;
+    conns[i].status = static_cast<ConnectionStatus>(st_b);
+  }
+
+  try {
+    auto terrain = std::make_shared<const TerrainSnapshot>(
+      std::move(nodes), std::move(conns), std::move(meta));
+    auto field = ObstacleDistanceField::CreatePrecomputed(
+      terrain, ObstacleLayer(), dist_opts, std::move(records));
+    if (!field || !field->ready()) {
+      return false;
+    }
+    *out_snapshot = MapSnapshot::CreateWithPinnedField(
+      std::move(terrain), nullptr, ObstacleLayer(), ObstacleLayer(),
+      obs_ver, std::move(field));
+    return (*out_snapshot != nullptr && (*out_snapshot)->IsReady());
+  } catch (...) {
+    return false;
+  }
+}
+
 }  // namespace grid_global_planner

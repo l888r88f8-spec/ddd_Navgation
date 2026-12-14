@@ -70,6 +70,20 @@ bool SaveTerrainWcb1Mesh(
   double boundary_penalty_weight,
   std::string * error);
 
+// Serializes a built MapSnapshot (fine terrain, connections, and precomputed
+// obstacle distance records) into a compact binary buffer ("GMS1") for sharing
+// with consumer nodes such as multilayer_explorer without duplicate map builds.
+bool SerializeCompactMapSnapshot(
+  const MapSnapshot & snapshot,
+  std::vector<std::uint8_t> * out_bytes);
+
+// Reconstructs a MapSnapshot with a precomputed ObstacleDistanceField from a
+// "GMS1" binary buffer (pure CPU, no graph propagation or CUDA initialization).
+bool DeserializeCompactMapSnapshot(
+  const std::uint8_t * data,
+  std::size_t size,
+  std::shared_ptr<const MapSnapshot> * out_snapshot);
+
 }  // namespace grid_global_planner
 
 #endif  // GRID_GLOBAL_PLANNER__OFFLINE_STATIC_MAP_IO_H_

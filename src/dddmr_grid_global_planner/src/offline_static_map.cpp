@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "grid_global_planner/offline_static_map.h"
+#include "grid_global_planner/grid_terrain_cuda.h"
 
 #include <algorithm>
 #include <array>
@@ -1801,8 +1802,17 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
         continue;
       }
       std::vector<std::uint32_t> refs = std::move(cell.point_indices);
-      std::sort(refs.begin(), refs.end());
-      refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
+      const auto ensure_sorted_unique = [](std::vector<std::uint32_t> & v) {
+          bool strict_sorted = true;
+          for (std::size_t i = 1U; i < v.size(); ++i) {
+            if (v[i] <= v[i - 1U]) {strict_sorted = false; break;}
+          }
+          if (!strict_sorted) {
+            std::sort(v.begin(), v.end());
+            v.erase(std::unique(v.begin(), v.end()), v.end());
+          }
+        };
+      ensure_sorted_unique(refs);
       // Never truncate persisted provenance: patch.fit must agree with the
       // plane and RMS that were actually fitted.
       if (refs.size() < 4U) {
@@ -1810,28 +1820,37 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
         continue;
       }
       std::vector<std::uint32_t> inliers = std::move(cell.inlier_indices);
-      std::size_t kept_inliers = 0U;
-      for (const std::uint32_t index : inliers) {
-        if (std::binary_search(refs.begin(), refs.end(), index)) {
-          inliers[kept_inliers++] = index;
+      ensure_sorted_unique(inliers);
+      // Filter inliers to those present in sorted refs via O(N+M) linear merge.
+      {
+        std::size_t kept_inliers = 0U;
+        std::size_t r_pos = 0U;
+        for (std::size_t i_pos = 0U; i_pos < inliers.size(); ++i_pos) {
+          const std::uint32_t idx = inliers[i_pos];
+          while (r_pos < refs.size() && refs[r_pos] < idx) {++r_pos;}
+          if (r_pos < refs.size() && refs[r_pos] == idx) {
+            inliers[kept_inliers++] = idx;
+          }
         }
+        inliers.resize(kept_inliers);
       }
-      inliers.resize(kept_inliers);
-      std::sort(inliers.begin(), inliers.end());
-      inliers.erase(std::unique(inliers.begin(), inliers.end()), inliers.end());
       if (inliers.size() < 4U) {
         release_cell_indices();
         continue;
       }
       ContinuousFitStats ref_stats;
       ContinuousFitStats inlier_stats;
-      if (!ComputeContinuousFitStats(
-          finite_ground, refs, raw_centroid, raw_normal, &ref_stats) ||
-        !ComputeContinuousFitStats(
-          finite_ground, inliers, raw_centroid, raw_normal, &inlier_stats))
-      {
-        release_cell_indices();
-        continue;
+      if (options.retain_measurement_evidence) {
+        if (!ComputeContinuousFitStats(
+            finite_ground, refs, raw_centroid, raw_normal, &ref_stats) ||
+          !ComputeContinuousFitStats(
+            finite_ground, inliers, raw_centroid, raw_normal, &inlier_stats))
+        {
+          release_cell_indices();
+          continue;
+        }
+      } else {
+        inlier_stats.rms = cell.plane.rms_residual;
       }
       // Actual measured seed-cell count, not a display/validator-shaped cap.
       // The module already bounds it by max_candidate_seeds and the ref budget.
@@ -1861,21 +1880,42 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
         node_normal = derived_normal;
         node_center_z = derived_centroid.z;
       }
-      ContinuousFitStats node_stats;
-      if (!ComputeContinuousFitStats(
-          finite_ground, inliers, node_centroid, node_normal, &node_stats))
-      {
+      // Single-pass extraction of node_stats.rms + node.support.points/z_min/z_max/sectors.
+      TerrainNode node;
+      node.support.points.reserve(inliers.size());
+      node.support.z_min = std::numeric_limits<double>::infinity();
+      node.support.z_max = -std::numeric_limits<double>::infinity();
+      node.support.supported_sectors.fill(false);
+      double node_sq_sum = 0.0;
+      bool node_stats_ok = std::isfinite(node_normal.z) && std::fabs(node_normal.z) > kEpsilon;
+      for (const std::uint32_t index : inliers) {
+        if (!node_stats_ok || index >= finite_ground.size()) {node_stats_ok = false; break;}
+        const Point3 & point = finite_ground[index];
+        const double signed_res =
+          (node_normal.x * (point.x - node_centroid.x) +
+          node_normal.y * (point.y - node_centroid.y) +
+          node_normal.z * (point.z - node_centroid.z)) / node_normal.z;
+        if (!std::isfinite(signed_res)) {node_stats_ok = false; break;}
+        node_sq_sum += signed_res * signed_res;
+        node.support.points.push_back(point);
+        if (point.z < node.support.z_min) {node.support.z_min = point.z;}
+        if (point.z > node.support.z_max) {node.support.z_max = point.z;}
+        const double angle = std::atan2(
+          point.y - cell_center.y, point.x - cell_center.x);
+        const double normalized =
+          (angle + 3.14159265358979323846) /
+          (2.0 * 3.14159265358979323846);
+        const auto sector = static_cast<std::size_t>(
+          std::floor(normalized * static_cast<double>(kSupportSectorCount)));
+        node.support.supported_sectors[
+          std::min(sector, kSupportSectorCount - 1U)] = true;
+      }
+      const double node_rms = node_stats_ok ?
+        std::sqrt(node_sq_sum / static_cast<double>(inliers.size())) :
+        std::numeric_limits<double>::quiet_NaN();
+      if (!node_stats_ok || !std::isfinite(node_rms)) {
         release_cell_indices();
         continue;
-      }
-      std::vector<std::uint32_t> own_indices;
-      for (const std::uint32_t index : refs) {
-        const auto point_cell = FineCellOf(
-          finite_ground[index], options.origin_x, options.origin_y,
-          options.resolution);
-        if (point_cell.has_value() && *point_cell == cell.cell) {
-          own_indices.push_back(index);
-        }
       }
       SurfaceReconstructionEvidence evidence;
       evidence.attempted = true;
@@ -1891,8 +1931,8 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
       evidence.reconstructed_height_m = node_center_z;
       evidence.correction_m = node_center_z - raw_center_z;
       evidence.original_rms_residual_m = inlier_stats.rms;
-      evidence.reconstruction_rms_residual_m = node_stats.rms;
-      evidence.own_support_rms_residual_m = node_stats.rms;
+      evidence.reconstruction_rms_residual_m = node_rms;
+      evidence.own_support_rms_residual_m = node_rms;
       evidence.confidence = std::clamp(cell.confidence, 0.0, 1.0);
       evidence.support_nodes = support_nodes;
       evidence.support_points = inliers.size();
@@ -1901,7 +1941,6 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
       evidence.shared_corners = cell.shared_corners;
       evidence.regional_support_cells = cell.regional_support_cells;
 
-      TerrainNode node;
       node.id = next_node_id++;
       node.cell = cell.cell;
       node.local_surface_index = local_layer;
@@ -1913,33 +1952,30 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
       node.plane.offset = Dot(
         node_normal,
         Vector3{node_centroid.x, node_centroid.y, node_centroid.z});
-      node.plane.rms_residual = node_stats.rms;
+      node.plane.rms_residual = node_rms;
       node.plane.inlier_count = inliers.size();
       node.plane.sample_count = inliers.size();
-      node.support.points.reserve(inliers.size());
-      node.support.z_min = std::numeric_limits<double>::infinity();
-      node.support.z_max = -std::numeric_limits<double>::infinity();
-      node.support.supported_sectors.fill(false);
-      for (const std::uint32_t index : inliers) {
-        const Point3 & point = finite_ground[index];
-        node.support.points.push_back(point);
-        node.support.z_min = std::min(node.support.z_min, point.z);
-        node.support.z_max = std::max(node.support.z_max, point.z);
-        const double angle = std::atan2(
-          point.y - cell_center.y, point.x - cell_center.x);
-        const double normalized =
-          (angle + 3.14159265358979323846) /
-          (2.0 * 3.14159265358979323846);
-        const auto sector = static_cast<std::size_t>(
-          std::floor(normalized * static_cast<double>(kSupportSectorCount)));
-        node.support.supported_sectors[
-          std::min(sector, kSupportSectorCount - 1U)] = true;
-      }
       node.support.sample_count = node.support.points.size();
       node.support.edge_support_coverage = node.support.SectorCoverage();
       node.status = TerrainStatus::kSupported;
       node.reason = ProhibitedReason::kNone;
       node.surface_reconstruction = evidence;
+
+      if (!options.retain_measurement_evidence) {
+        ++result.metrics.accepted_nodes;
+        nodes.push_back(std::move(node));
+        continue;
+      }
+
+      std::vector<std::uint32_t> own_indices;
+      for (const std::uint32_t index : refs) {
+        const auto point_cell = FineCellOf(
+          finite_ground[index], options.origin_x, options.origin_y,
+          options.resolution);
+        if (point_cell.has_value() && *point_cell == cell.cell) {
+          own_indices.push_back(index);
+        }
+      }
 
       MeasurementPatch patch;
       patch.id = next_patch_id++;
@@ -3202,8 +3238,102 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
       mark_occupied_node(*target);
     }
   }
-  for (const Point3 & point : obstacle_points) {
-    associate_point(point);
+  bool gpu_obs_done = false;
+  if (obstacle_points.size() >= 512U && !nodes.empty() &&
+    cuda_accel::IsCudaTerrainAvailable())
+  {
+    std::int64_t min_cx = nodes.front().cell.x;
+    std::int64_t max_cx = min_cx;
+    std::int64_t min_cy = nodes.front().cell.y;
+    std::int64_t max_cy = min_cy;
+    for (const TerrainNode & n : nodes) {
+      min_cx = std::min(min_cx, n.cell.x);
+      max_cx = std::max(max_cx, n.cell.x);
+      min_cy = std::min(min_cy, n.cell.y);
+      max_cy = std::max(max_cy, n.cell.y);
+    }
+    const std::int64_t obs_span_x = max_cx - min_cx + 1;
+    const std::int64_t obs_span_y = max_cy - min_cy + 1;
+    if (obs_span_x > 0 && obs_span_y > 0 && obs_span_x <= 4096 && obs_span_y <= 4096 &&
+      obs_span_x * obs_span_y <= 4'000'000)
+    {
+      const std::size_t grid_cells = static_cast<std::size_t>(obs_span_x * obs_span_y);
+      std::vector<std::uint32_t> cell_offsets(grid_cells + 1U, 0U);
+      for (const TerrainNode & n : nodes) {
+        const std::size_t flat = static_cast<std::size_t>(
+          (n.cell.x - min_cx) * obs_span_y + (n.cell.y - min_cy));
+        ++cell_offsets[flat + 1U];
+      }
+      for (std::size_t i = 0; i < grid_cells; ++i) {
+        cell_offsets[i + 1U] += cell_offsets[i];
+      }
+      std::vector<std::uint32_t> write_pos(cell_offsets.begin(), cell_offsets.end() - 1);
+      std::vector<std::uint32_t> cell_indices(nodes.size(), 0U);
+      std::vector<cuda_accel::GpuObstacleSurfaceNode> gpu_nodes(nodes.size());
+      for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const TerrainNode & n = nodes[i];
+        const std::size_t flat = static_cast<std::size_t>(
+          (n.cell.x - min_cx) * obs_span_y + (n.cell.y - min_cy));
+        cell_indices[write_pos[flat]++] = static_cast<std::uint32_t>(i);
+        auto & gn = gpu_nodes[i];
+        gn.rep_x = n.representative.x;
+        gn.rep_y = n.representative.y;
+        gn.rep_z = n.representative.z;
+        gn.supported = n.IsSupported() ? 1U : 0U;
+        std::array<Point3, 4> corners{};
+        if (TerrainSurfaceCorners(n, &corners)) {
+          gn.has_corners = 1U;
+          gn.corner_x0 = corners[0].x;
+          gn.corner_y0 = corners[0].y;
+          gn.corner_x1 = corners[1].x;
+          gn.corner_y1 = corners[3].y;
+          for (std::size_t c = 0; c < 4U; ++c) {
+            gn.corner_z[c] = corners[c].z;
+          }
+        }
+        gn.plane_valid = n.plane.valid ? 1U : 0U;
+        gn.plane_cx = n.plane.centroid.x;
+        gn.plane_cy = n.plane.centroid.y;
+        gn.plane_cz = n.plane.centroid.z;
+        gn.plane_nx = n.plane.normal.x;
+        gn.plane_ny = n.plane.normal.y;
+        gn.plane_nz = n.plane.normal.z;
+      }
+      cuda_accel::GpuObstacleAssocParams gpu_params;
+      gpu_params.origin_x = options.origin_x;
+      gpu_params.origin_y = options.origin_y;
+      gpu_params.resolution = options.resolution;
+      gpu_params.ground_duplicate_tolerance_m = options.ground_duplicate_tolerance_m;
+      gpu_params.obstacle_blocking_height_m = options.obstacle_blocking_height_m;
+      gpu_params.max_xy_distance_m = options.obstacle_association_radius_m + options.resolution;
+      gpu_params.association_halo = static_cast<std::int32_t>(association_halo);
+      gpu_params.min_cell_x = static_cast<std::int32_t>(min_cx);
+      gpu_params.min_cell_y = static_cast<std::int32_t>(min_cy);
+      gpu_params.num_cells_x = static_cast<std::int32_t>(obs_span_x);
+      gpu_params.num_cells_y = static_cast<std::int32_t>(obs_span_y);
+
+      cuda_accel::GpuObstacleAssocOutput gpu_out;
+      if (cuda_accel::CudaAssociateStaticObstacles(
+          gpu_nodes, cell_offsets, cell_indices, obstacle_points, gpu_params, &gpu_out))
+      {
+        gpu_obs_done = true;
+        result.metrics.duplicate_ground_obstacles += gpu_out.duplicate_ground_obstacles;
+        result.metrics.ignored_overhead_obstacles += gpu_out.ignored_overhead_obstacles;
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+          if (gpu_out.counts[i] == 0U) {continue;}
+          PendingStaticObstacle & entry = pending_static_obs[nodes[i].id];
+          entry.node = &nodes[i];
+          entry.count += gpu_out.counts[i];
+          entry.z_min = std::min(entry.z_min, gpu_out.z_min[i]);
+          entry.z_max = std::max(entry.z_max, gpu_out.z_max[i]);
+        }
+      }
+    }
+  }
+  if (!gpu_obs_done) {
+    for (const Point3 & point : obstacle_points) {
+      associate_point(point);
+    }
   }
   for (const auto & item : pending_static_obs) {
     const PendingStaticObstacle & entry = item.second;
@@ -3264,8 +3394,10 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
   //    with obstacle COW snapshots; it is never copied per obstacle update.
   const auto snapshot_started = std::chrono::steady_clock::now();
   MeasurementEvidence evidence;
-  evidence.points = std::move(finite_ground);
-  evidence.patches = std::move(patches);
+  if (options.retain_measurement_evidence) {
+    evidence.points = std::move(finite_ground);
+    evidence.patches = std::move(patches);
+  }
   result.metrics.measurement_points = evidence.points.size();
   result.metrics.measurement_patches = evidence.patches.size();
   const std::uint64_t content_hash = HashBuildContent(

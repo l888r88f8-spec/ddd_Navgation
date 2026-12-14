@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "grid_global_planner/continuous_ground_surface.h"
+#include "grid_global_planner/grid_terrain_cuda.h"
 #include <array>
 #include <cstdint>
 
@@ -22,6 +23,8 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "grid_global_planner/offline_geometry.h"
@@ -31,6 +34,18 @@ namespace grid_global_planner
 namespace
 {
 using Key = std::pair<std::int64_t, std::int64_t>;
+struct KeyHash
+{
+  std::size_t operator()(const Key & k) const noexcept
+  {
+    std::uint64_t h = (static_cast<std::uint64_t>(k.first) * 0x9e3779b97f4a7c15ULL) ^
+      (static_cast<std::uint64_t>(k.second) * 0xbf58476d1ce4e5b9ULL);
+    h ^= (h >> 30);
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= (h >> 27);
+    return static_cast<std::size_t>(h);
+  }
+};
 using Refs = std::vector<std::uint32_t>;
 using Fit = offline_geometry::PlaneFit;
 constexpr double kEpsilon = 1.0e-9;
@@ -259,7 +274,8 @@ void WeldCorners(
   ContinuousGroundSurfaceMetrics * metrics)
 {
   DisjointSet vertices(cells->size() * 4U), patches(cells->size());
-  std::map<Key, std::vector<std::size_t>> lookup;
+  std::unordered_map<Key, std::vector<std::size_t>, KeyHash> lookup;
+  lookup.reserve(cells->size() * 2U + 16U);
   for (std::size_t i = 0; i < cells->size(); ++i) {
     lookup[KeyOf((*cells)[i].cell)].push_back(i);
   }
@@ -302,7 +318,8 @@ void WeldCorners(
       weights[vertex] += weight;
     }
   }
-  std::set<std::size_t> patch_roots;
+  std::unordered_set<std::size_t> patch_roots;
+  patch_roots.reserve(cells->size() / 4U + 16U);
   for (std::size_t i = 0; i < cells->size(); ++i) {
     auto & cell = (*cells)[i];
     for (std::size_t corner = 0; corner < 4U; ++corner) {
@@ -357,60 +374,323 @@ bool BuildContinuousGroundSurface(
   const double reach = std::ceil(options.max_gap_fill_m / resolution);
   if (!std::isfinite(reach) || reach > 512.0) {return false;}
   const auto halo = static_cast<std::int64_t>(reach);
-  std::map<Key, Refs> observed, bins;
+
+  std::unordered_map<Key, Refs, KeyHash> observed;
+  observed.reserve(points.size() / 2U + 64U);
   std::vector<FineCellIndex> point_cells;
+  std::vector<FineCellIndex> point_bins;
   point_cells.reserve(points.size());
+  point_bins.reserve(points.size());
+
+  std::int64_t min_cx = std::numeric_limits<std::int64_t>::max();
+  std::int64_t max_cx = std::numeric_limits<std::int64_t>::min();
+  std::int64_t min_cy = std::numeric_limits<std::int64_t>::max();
+  std::int64_t max_cy = std::numeric_limits<std::int64_t>::min();
+  std::int64_t min_bx = std::numeric_limits<std::int64_t>::max();
+  std::int64_t max_bx = std::numeric_limits<std::int64_t>::min();
+  std::int64_t min_by = std::numeric_limits<std::int64_t>::max();
+  std::int64_t max_by = std::numeric_limits<std::int64_t>::min();
+
   for (std::size_t i = 0; i < points.size(); ++i) {
     if (!points[i].IsFinite()) {return false;}
     const auto cell = FineCellOf(points[i], origin_x, origin_y, resolution);
     const auto bin = FineCellOf(points[i], origin_x, origin_y, options.regional_radius_m);
     if (!cell || !bin) {return false;}
     point_cells.push_back(*cell);
+    point_bins.push_back(*bin);
     observed[KeyOf(*cell)].push_back(static_cast<std::uint32_t>(i));
-    bins[KeyOf(*bin)].push_back(static_cast<std::uint32_t>(i));
+    min_cx = std::min(min_cx, cell->x); max_cx = std::max(max_cx, cell->x);
+    min_cy = std::min(min_cy, cell->y); max_cy = std::max(max_cy, cell->y);
+    min_bx = std::min(min_bx, bin->x); max_bx = std::max(max_bx, bin->x);
+    min_by = std::min(min_by, bin->y); max_by = std::max(max_by, bin->y);
   }
   metrics->measured_cells = observed.size();
-  std::set<Key> candidates;
-  for (const auto & item : observed) {
-    for (std::int64_t dx = -halo; dx <= halo; ++dx) {
-      for (std::int64_t dy = -halo; dy <= halo; ++dy) {
-        const FineCellIndex cell{item.first.first + dx, item.first.second + dy};
-        if (!IsSafeFineCell(cell)) {return false;}
-        candidates.insert(KeyOf(cell));
-        if (candidates.size() > options.max_inferred_cells + observed.size()) {return false;}
+  if (points.empty()) {
+    destination->swap(pending);
+    return true;
+  }
+
+  // Build flat CSR bin table & candidate list when bounding box fits in a
+  // compact 2D grid (eliminating O(log N) std::map/std::set overhead and
+  // feeding directly into single-stream CUDA continuous plane fitting).
+  const std::int64_t cand_min_x = min_cx - halo;
+  const std::int64_t cand_max_x = max_cx + halo;
+  const std::int64_t cand_min_y = min_cy - halo;
+  const std::int64_t cand_max_y = max_cy + halo;
+  const std::int64_t cand_span_x = cand_max_x - cand_min_x + 1;
+  const std::int64_t cand_span_y = cand_max_y - cand_min_y + 1;
+  const std::int64_t bin_span_x = max_bx - min_bx + 1;
+  const std::int64_t bin_span_y = max_by - min_by + 1;
+  const bool use_flat_grid =
+    cand_span_x > 0 && cand_span_y > 0 && cand_span_x <= 4096 && cand_span_y <= 4096 &&
+    cand_span_x * cand_span_y <= 4'000'000 &&
+    bin_span_x > 0 && bin_span_y > 0 && bin_span_x <= 4096 && bin_span_y <= 4096 &&
+    bin_span_x * bin_span_y <= 4'000'000 &&
+    min_cx >= std::numeric_limits<std::int32_t>::min() + 1024 &&
+    max_cx <= std::numeric_limits<std::int32_t>::max() - 1024 &&
+    min_cy >= std::numeric_limits<std::int32_t>::min() + 1024 &&
+    max_cy <= std::numeric_limits<std::int32_t>::max() - 1024;
+
+  std::vector<Key> candidate_keys;
+  std::vector<std::uint32_t> flat_bin_offsets;
+  std::vector<std::uint32_t> flat_bin_indices;
+  std::unordered_map<Key, Refs, KeyHash> hash_bins;
+
+  if (use_flat_grid) {
+    const std::size_t n_bins = static_cast<std::size_t>(bin_span_x * bin_span_y);
+    flat_bin_offsets.assign(n_bins + 1U, 0U);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const std::size_t fb = static_cast<std::size_t>(
+        (point_bins[i].x - min_bx) * bin_span_y + (point_bins[i].y - min_by));
+      ++flat_bin_offsets[fb + 1U];
+    }
+    for (std::size_t i = 0; i < n_bins; ++i) {
+      flat_bin_offsets[i + 1U] += flat_bin_offsets[i];
+    }
+    std::vector<std::uint32_t> write_pos(flat_bin_offsets.begin(), flat_bin_offsets.end() - 1);
+    flat_bin_indices.resize(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const std::size_t fb = static_cast<std::size_t>(
+        (point_bins[i].x - min_bx) * bin_span_y + (point_bins[i].y - min_by));
+      flat_bin_indices[write_pos[fb]++] = static_cast<std::uint32_t>(i);
+    }
+
+    const std::size_t n_grid = static_cast<std::size_t>(cand_span_x * cand_span_y);
+    std::vector<std::uint8_t> cand_mask(n_grid, 0U);
+    std::size_t cand_total = 0U;
+    for (const auto & item : observed) {
+      for (std::int64_t dx = -halo; dx <= halo; ++dx) {
+        const std::int64_t gx = item.first.first + dx - cand_min_x;
+        for (std::int64_t dy = -halo; dy <= halo; ++dy) {
+          const FineCellIndex cell{item.first.first + dx, item.first.second + dy};
+          if (!IsSafeFineCell(cell)) {return false;}
+          const std::size_t flat = static_cast<std::size_t>(
+            gx * cand_span_y + (item.first.second + dy - cand_min_y));
+          if (cand_mask[flat] == 0U) {
+            cand_mask[flat] = 1U;
+            ++cand_total;
+            if (cand_total > options.max_inferred_cells + observed.size()) {return false;}
+          }
+        }
       }
     }
+    candidate_keys.reserve(cand_total);
+    for (std::int64_t gx = 0; gx < cand_span_x; ++gx) {
+      for (std::int64_t gy = 0; gy < cand_span_y; ++gy) {
+        if (cand_mask[static_cast<std::size_t>(gx * cand_span_y + gy)] != 0U) {
+          candidate_keys.emplace_back(cand_min_x + gx, cand_min_y + gy);
+        }
+      }
+    }
+  } else {
+    hash_bins.reserve(points.size() / 4U + 64U);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      hash_bins[KeyOf(point_bins[i])].push_back(static_cast<std::uint32_t>(i));
+    }
+    std::set<Key> candidates_set;
+    for (const auto & item : observed) {
+      for (std::int64_t dx = -halo; dx <= halo; ++dx) {
+        for (std::int64_t dy = -halo; dy <= halo; ++dy) {
+          const FineCellIndex cell{item.first.first + dx, item.first.second + dy};
+          if (!IsSafeFineCell(cell)) {return false;}
+          candidates_set.insert(KeyOf(cell));
+          if (candidates_set.size() > options.max_inferred_cells + observed.size()) {
+            return false;
+          }
+        }
+      }
+    }
+    candidate_keys.assign(candidates_set.begin(), candidates_set.end());
   }
-  std::set<Key> inferred_locations;
+
+  // Run single-stream CUDA batch regional plane fitting for all candidates
+  // when flat grid & GPU are available; only multi-layer / cliff-edge / >64-pt
+  // cells fall back to the CPU loop below.
+  std::vector<cuda_accel::GpuContinuousCellResult> gpu_results;
+  bool have_gpu_results = false;
+  if (use_flat_grid && candidate_keys.size() >= 256U &&
+    cuda_accel::IsCudaTerrainAvailable())
+  {
+    std::vector<std::int32_t> pt_cx(points.size());
+    std::vector<std::int32_t> pt_cy(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      pt_cx[i] = static_cast<std::int32_t>(point_cells[i].x);
+      pt_cy[i] = static_cast<std::int32_t>(point_cells[i].y);
+    }
+    std::vector<cuda_accel::GpuContinuousCandidate> gpu_cands(candidate_keys.size());
+    bool bin_ok = true;
+    for (std::size_t ci = 0; ci < candidate_keys.size(); ++ci) {
+      const Key & key = candidate_keys[ci];
+      const FineCellIndex cell{key.first, key.second};
+      const Point3 centre = FineCellCenter(cell, origin_x, origin_y, resolution);
+      const auto own = observed.find(key);
+      const bool has_own = (own != observed.end() && !own->second.empty());
+      const Point3 anchor = has_own ? points[own->second.front()] : centre;
+      const auto anchor_bin = FineCellOf(anchor, origin_x, origin_y, options.regional_radius_m);
+      if (!anchor_bin) {bin_ok = false; break;}
+      auto & gc = gpu_cands[ci];
+      gc.cell_x = static_cast<std::int32_t>(key.first);
+      gc.cell_y = static_cast<std::int32_t>(key.second);
+      gc.anchor_x = anchor.x;
+      gc.anchor_y = anchor.y;
+      gc.own_z_first = has_own ? points[own->second.front()].z : 0.0;
+      gc.anchor_bin_x = static_cast<std::int32_t>(anchor_bin->x);
+      gc.anchor_bin_y = static_cast<std::int32_t>(anchor_bin->y);
+      gc.has_own = has_own ? 1U : 0U;
+    }
+    if (bin_ok) {
+      cuda_accel::GpuContinuousFitParams gparams;
+      gparams.resolution = resolution;
+      gparams.origin_x = origin_x;
+      gparams.origin_y = origin_y;
+      gparams.regional_radius_m = options.regional_radius_m;
+      gparams.max_gap_fill_m = options.max_gap_fill_m;
+      gparams.max_plane_rms_m = options.max_plane_rms_m;
+      gparams.max_inlier_residual_m = options.max_inlier_residual_m;
+      gparams.min_region_confidence = options.min_region_confidence;
+      gparams.min_angular_coverage = options.min_angular_coverage;
+      gparams.max_step_height_m = max_step_height_m;
+      gparams.max_slope_rad = max_slope_rad;
+      gparams.min_region_points = static_cast<std::uint32_t>(options.min_region_points);
+      gparams.max_candidate_seeds = static_cast<std::uint32_t>(options.max_candidate_seeds);
+      gparams.min_bin_x = static_cast<std::int32_t>(min_bx);
+      gparams.min_bin_y = static_cast<std::int32_t>(min_by);
+      gparams.num_bins_x = static_cast<std::int32_t>(bin_span_x);
+      gparams.num_bins_y = static_cast<std::int32_t>(bin_span_y);
+      have_gpu_results = cuda_accel::CudaFitContinuousGroundBatch(
+        points, pt_cx, pt_cy, flat_bin_offsets, flat_bin_indices,
+        gpu_cands, gparams, &gpu_results);
+    }
+  }
+
+  std::unordered_set<Key, KeyHash> inferred_locations;
+  inferred_locations.reserve(candidate_keys.size() / 4U + 16U);
   const auto cap = std::min(options.max_region_points, options.max_support_refs_per_cell);
-  for (const auto & key : candidates) {
+  for (std::size_t ci = 0; ci < candidate_keys.size(); ++ci) {
+    const Key & key = candidate_keys[ci];
     const FineCellIndex cell{key.first, key.second};
     const Point3 centre = FineCellCenter(cell, origin_x, origin_y, resolution);
+
+    if (have_gpu_results) {
+      const auto & gres = gpu_results[ci];
+      if (gres.status == cuda_accel::kGpuCellRejected) {
+        if (gres.rejected_exterior != 0U) {
+          ++metrics->rejected_exterior;
+        } else {
+          ++metrics->rejected_confidence;
+        }
+        continue;
+      }
+      if (gres.status == cuda_accel::kGpuCellAccepted && gres.needs_cliff_check == 0U) {
+        ContinuousSurfaceCell output;
+        output.cell = cell;
+        output.center = Point3{centre.x, centre.y, gres.center_z};
+        output.plane.valid = true;
+        output.plane.centroid = Point3{gres.centroid_x, gres.centroid_y, gres.centroid_z};
+        output.plane.normal = Vector3{gres.normal_x, gres.normal_y, gres.normal_z};
+        output.plane.offset = output.plane.normal.x * output.plane.centroid.x +
+          output.plane.normal.y * output.plane.centroid.y +
+          output.plane.normal.z * output.plane.centroid.z;
+        output.plane.rms_residual = gres.rms;
+        output.plane.inlier_count = gres.inlier_count;
+        output.plane.sample_count = gres.ref_count;
+        output.point_indices.assign(gres.ref_indices, gres.ref_indices + gres.ref_count);
+        output.inlier_indices.reserve(gres.inlier_count);
+        for (std::uint32_t k = 0; k < gres.ref_count; ++k) {
+          const bool is_inlier = (k < 64U) ?
+            (((gres.inlier_mask[0] >> k) & 1ULL) != 0ULL) :
+            (((gres.inlier_mask[1] >> (k - 64U)) & 1ULL) != 0ULL);
+          if (is_inlier) {
+            output.inlier_indices.push_back(gres.ref_indices[k]);
+          }
+        }
+        const bool inferred = (gres.inferred != 0U);
+        output.inferred = inferred;
+        output.confidence = gres.confidence;
+        output.regional_support_cells = gres.support_cells;
+        output.own_cell_point_count = gres.own_count;
+        const double x0 = origin_x + static_cast<double>(cell.x) * resolution;
+        const double y0 = origin_y + static_cast<double>(cell.y) * resolution;
+        const double x1 = origin_x + static_cast<double>(cell.x + 1) * resolution;
+        const double y1 = origin_y + static_cast<double>(cell.y + 1) * resolution;
+        output.shared_corners = {
+          Point3{x0, y0, gres.corners_z[0]},
+          Point3{x1, y0, gres.corners_z[1]},
+          Point3{x1, y1, gres.corners_z[2]},
+          Point3{x0, y1, gres.corners_z[3]}
+        };
+        cells->push_back(std::move(output));
+        if (inferred) {
+          inferred_locations.insert(key);
+          ++metrics->inferred_surfaces;
+        } else {
+          ++metrics->observed_surfaces;
+          ++metrics->seed_layers;
+        }
+        if (inferred_locations.size() > options.max_inferred_cells) {
+          cells->clear();
+          return false;
+        }
+        continue;
+      }
+    }
+
     const auto own = observed.find(key);
     const Point3 anchor = own == observed.end() ? centre : points[own->second.front()];
     const auto anchor_bin = FineCellOf(anchor, origin_x, origin_y, options.regional_radius_m);
     if (!anchor_bin) {return false;}
     Refs region;
-    for (std::int64_t dx = -1; dx <= 1; ++dx) {
-      for (std::int64_t dy = -1; dy <= 1; ++dy) {
-        const auto found = bins.find({anchor_bin->x + dx, anchor_bin->y + dy});
-        if (found == bins.end()) {continue;}
-        for (const auto index : found->second) {
-          if (std::hypot(points[index].x - anchor.x, points[index].y - anchor.y) <=
-            options.regional_radius_m + kEpsilon)
-          {
-            region.push_back(index);
-            if (region.size() >= 16U * options.max_region_points) {
-              break;
+    if (use_flat_grid) {
+      for (std::int64_t dx = -1; dx <= 1; ++dx) {
+        const std::int64_t bx = anchor_bin->x + dx - min_bx;
+        if (bx < 0 || bx >= bin_span_x) {continue;}
+        for (std::int64_t dy = -1; dy <= 1; ++dy) {
+          const std::int64_t by = anchor_bin->y + dy - min_by;
+          if (by < 0 || by >= bin_span_y) {continue;}
+          const std::size_t fb = static_cast<std::size_t>(bx * bin_span_y + by);
+          const std::uint32_t b_start = flat_bin_offsets[fb];
+          const std::uint32_t b_end = flat_bin_offsets[fb + 1U];
+          for (std::uint32_t k = b_start; k < b_end; ++k) {
+            const std::uint32_t index = flat_bin_indices[k];
+            if (std::hypot(points[index].x - anchor.x, points[index].y - anchor.y) <=
+              options.regional_radius_m + kEpsilon)
+            {
+              region.push_back(index);
+              if (region.size() >= 16U * options.max_region_points) {
+                break;
+              }
             }
+          }
+          if (region.size() >= 16U * options.max_region_points) {
+            break;
           }
         }
         if (region.size() >= 16U * options.max_region_points) {
           break;
         }
       }
-      if (region.size() >= 16U * options.max_region_points) {
-        break;
+    } else {
+      for (std::int64_t dx = -1; dx <= 1; ++dx) {
+        for (std::int64_t dy = -1; dy <= 1; ++dy) {
+          const auto found = hash_bins.find({anchor_bin->x + dx, anchor_bin->y + dy});
+          if (found == hash_bins.end()) {continue;}
+          for (const auto index : found->second) {
+            if (std::hypot(points[index].x - anchor.x, points[index].y - anchor.y) <=
+              options.regional_radius_m + kEpsilon)
+            {
+              region.push_back(index);
+              if (region.size() >= 16U * options.max_region_points) {
+                break;
+              }
+            }
+          }
+          if (region.size() >= 16U * options.max_region_points) {
+            break;
+          }
+        }
+        if (region.size() >= 16U * options.max_region_points) {
+          break;
+        }
       }
     }
     if (region.size() < options.min_region_points) {continue;}

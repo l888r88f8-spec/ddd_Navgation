@@ -163,6 +163,15 @@ public:
     const MapSnapshot & map,
     ObstacleDistanceOptions options);
 
+  // Lightweight immutable field constructed directly from precomputed per-node
+  // records (1-to-1 with terrain->nodes()). Avoids re-running graph propagation
+  // or initializing CUDA when consuming a snapshot built by another process.
+  static std::shared_ptr<const ObstacleDistanceField> CreatePrecomputed(
+    std::shared_ptr<const TerrainSnapshot> terrain,
+    ObstacleLayer static_obstacles,
+    ObstacleDistanceOptions options,
+    std::vector<ObstacleDistanceRecord> dense_records);
+
   // Bounded incremental rebuild. Returns a new immutable field sharing the same
   // terrain pointer/options as `previous` when possible, recomputing only the
   // truncation-radius halo around `changed_cells`. The page directory is copied,
@@ -281,6 +290,11 @@ private:
   adjacency_;
   std::shared_ptr<const std::unordered_map<TerrainNodeId, std::size_t>>
   id_to_index_;
+  // Optional dense direct-indexed record array used by CreatePrecomputed() when
+  // node IDs are 1..N (zero hash lookups in FindRecord).
+  std::vector<ObstacleDistanceRecord> dense_records_;
+  bool dense_id_direct_{false};
+  std::unordered_map<TerrainNodeId, std::size_t> dense_id_fallback_;
   // Observed interior bounding box used to detect missing/unknown cells.
   std::int64_t min_cell_x_{0};
   std::int64_t max_cell_x_{0};

@@ -2189,6 +2189,10 @@ void GridGlobalPlanner::CreateRosInterfaces()
     config_.planner_stage_topic, stream_qos);
   metrics_publisher_ = create_publisher<std_msgs::msg::String>(
     config_.metrics_topic, stream_qos);
+  if (config_.online_exploration.enabled) {
+    online_snapshot_publisher_ = create_publisher<std_msgs::msg::ByteMultiArray>(
+      "~/online_snapshot", latched_qos);
+  }
 
   action_server_ = rclcpp_action::create_server<GetPlan>(
     this, kActionName,
@@ -2986,8 +2990,10 @@ void GridGlobalPlanner::OnlineExplorationLoop()
           *latest_obstacle_msg, 0, &obstacle_points, &obs_detail));
       }
 
+      OfflineStaticMapOptions online_map_opts = config_.offline.map;
+      online_map_opts.retain_measurement_evidence = false;
       OfflineStaticMapResult result = BuildOfflineStaticMap(
-        ground_points, obstacle_points, config_.offline.map,
+        ground_points, obstacle_points, online_map_opts,
         config_.global_frame);
       last_build = std::chrono::steady_clock::now();
 
@@ -3020,6 +3026,12 @@ void GridGlobalPlanner::OnlineExplorationLoop()
           replace_res.status == MapUpdateStatus::kQueueFullCoalesced)
         {
           static_map_ready_.store(true, std::memory_order_relaxed);
+          if (online_snapshot_publisher_ && result.snapshot) {
+            std_msgs::msg::ByteMultiArray snap_msg;
+            if (SerializeCompactMapSnapshot(*result.snapshot, &snap_msg.data)) {
+              online_snapshot_publisher_->publish(snap_msg);
+            }
+          }
         } else {
           RCLCPP_WARN_THROTTLE(
             get_logger(), *get_clock(), 3000,

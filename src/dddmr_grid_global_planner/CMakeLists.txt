@@ -20,6 +20,91 @@ option(
   GRID_ENABLE_TSAN
   "Compile the core with ThreadSanitizer; unsupported platforms must report the failure"
   OFF)
+option(
+  GRID_ENABLE_CUDA
+  "Build CUDA terrain acceleration backend when nvcc/CUDAToolkit is available"
+  ON)
+option(
+  GRID_CUDA_PORTABLE_ARCHS
+  "Compile portable multi-architecture CUDA code (all-major) instead of auto-detecting the build host GPU"
+  OFF)
+
+set(GRID_CUDA_AVAILABLE FALSE)
+if(GRID_ENABLE_CUDA AND NOT GRID_ENABLE_TSAN)
+  find_package(CUDAToolkit QUIET)
+  if(CUDAToolkit_FOUND)
+    set(_grid_cuda_arch_source "user-specified")
+    if(NOT CMAKE_CUDA_ARCHITECTURES)
+      if(GRID_CUDA_PORTABLE_ARCHS)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.23")
+          set(CMAKE_CUDA_ARCHITECTURES "all-major")
+          set(_grid_cuda_arch_source "portable (all-major)")
+        else()
+          set(CMAKE_CUDA_ARCHITECTURES "75;80;86")
+          set(_grid_cuda_arch_source "portable (legacy fallback)")
+        endif()
+      else()
+        # 1) Prefer nvidia-smi compute capability query (works across discrete GPUs and modern Jetson boards).
+        find_program(_grid_nvidia_smi nvidia-smi)
+        if(_grid_nvidia_smi)
+          execute_process(
+            COMMAND ${_grid_nvidia_smi} --query-gpu=compute_cap --format=csv,noheader
+            OUTPUT_VARIABLE _grid_gpu_caps_raw
+            ERROR_QUIET
+            RESULT_VARIABLE _grid_smi_rc
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+          )
+          if(_grid_smi_rc EQUAL 0 AND _grid_gpu_caps_raw)
+            string(REPLACE "\n" ";" _grid_gpu_cap_lines "${_grid_gpu_caps_raw}")
+            set(_grid_detected_archs "")
+            foreach(_cap_line IN LISTS _grid_gpu_cap_lines)
+              string(STRIP "${_cap_line}" _cap_line)
+              if(_cap_line MATCHES "^([0-9]+)\\.([0-9]+)$")
+                list(APPEND _grid_detected_archs "${CMAKE_MATCH_1}${CMAKE_MATCH_2}")
+              endif()
+            endforeach()
+            if(_grid_detected_archs)
+              list(REMOVE_DUPLICATES _grid_detected_archs)
+              set(CMAKE_CUDA_ARCHITECTURES "${_grid_detected_archs}")
+              set(_grid_cuda_arch_source "auto-detected via nvidia-smi")
+            endif()
+          endif()
+        endif()
+
+        # 2) On boards without nvidia-smi (e.g., older Tegra/Jetson JetPack), use CMake's native CUDA probe
+        #    when a local NVIDIA GPU device node is present.
+        if(NOT CMAKE_CUDA_ARCHITECTURES AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+          if(EXISTS "/dev/nvidia0" OR EXISTS "/dev/nvhost-gpu" OR EXISTS "/dev/nvgpu/igpu0")
+            set(CMAKE_CUDA_ARCHITECTURES "native")
+            set(_grid_cuda_arch_source "auto-detected via CMake native probe")
+          endif()
+        endif()
+
+        # 3) Headless / cross-build / CI fallback without any GPU attached: build generic multi-arch.
+        if(NOT CMAKE_CUDA_ARCHITECTURES)
+          if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.23")
+            set(CMAKE_CUDA_ARCHITECTURES "all-major")
+            set(_grid_cuda_arch_source "headless fallback (all-major)")
+          else()
+            set(CMAKE_CUDA_ARCHITECTURES "75;80;86")
+            set(_grid_cuda_arch_source "headless fallback (legacy)")
+          endif()
+        endif()
+      endif()
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_FLAGS
+      "${CMAKE_CUDA_FLAGS} --expt-relaxed-constexpr --ftz=false --prec-div=true --prec-sqrt=true")
+    set(GRID_CUDA_AVAILABLE TRUE)
+    message(STATUS
+      "grid_global_planner: CUDA ${CUDAToolkit_VERSION} enabled "
+      "(arch: ${CMAKE_CUDA_ARCHITECTURES}, mode: ${_grid_cuda_arch_source})")
+  else()
+    message(STATUS "grid_global_planner: CUDA toolkit not found; using CPU terrain backend")
+  endif()
+endif()
 
 if(GRID_ENABLE_TSAN)
   message(STATUS "grid_global_planner: ThreadSanitizer enabled")
@@ -59,6 +144,11 @@ set(GRID_CORE_SOURCES
   src/terrain_types.cpp
   src/wheel_support.cpp
 )
+if(GRID_CUDA_AVAILABLE)
+  list(APPEND GRID_CORE_SOURCES src/grid_terrain_cuda.cu)
+else()
+  list(APPEND GRID_CORE_SOURCES src/grid_terrain_cuda_stub.cpp)
+endif()
 
 add_library(grid_terrain_core STATIC ${GRID_CORE_SOURCES})
 target_include_directories(
@@ -68,17 +158,21 @@ target_include_directories(
     $<INSTALL_INTERFACE:include>)
 target_compile_features(grid_terrain_core PUBLIC cxx_std_17)
 target_link_libraries(grid_terrain_core PUBLIC Threads::Threads)
+if(GRID_CUDA_AVAILABLE)
+  target_link_libraries(grid_terrain_core PUBLIC CUDA::cudart)
+  set_target_properties(grid_terrain_core PROPERTIES CUDA_SEPARABLE_COMPILATION OFF)
+endif()
 # The core is linked into the ROS shared library, so its objects must be
 # position independent even though the archive itself is STATIC.
 set_target_properties(grid_terrain_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(
   grid_terrain_core
   PRIVATE
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Wconversion
-    -Wshadow)
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wpedantic>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wconversion>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wshadow>)
 
 if(NOT GRID_STANDALONE)
   find_package(ament_cmake REQUIRED)

@@ -531,40 +531,34 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
   }
 
   const std::vector<TerrainNode> & fine_nodes = fine_terrain.nodes();
-  std::unordered_map<TerrainNodeId, std::size_t> id_to_fine_index;
-  id_to_fine_index.reserve(fine_nodes.size());
   std::map<CoarseCellIndex, std::vector<std::size_t>> cell_nodes;
-  // Unique observed fine cells per coarse cell. A coarse cell covers an
-  // integer ratio-by-ratio fine block, so a smaller count means some expected
-  // fine cells were never observed and the coarse summary must stay unknown.
-  std::map<CoarseCellIndex, std::set<FineCellIndex>> coarse_fine_cells;
   for (std::size_t index = 0; index < fine_nodes.size(); ++index) {
     const TerrainNode & node = fine_nodes[index];
-    id_to_fine_index.emplace(node.id, index);
     const CoarseCellIndex coarse_cell{
       CoarseIndex(node.cell.x, ratio), CoarseIndex(node.cell.y, ratio)};
     cell_nodes[coarse_cell].push_back(index);
-    coarse_fine_cells[coarse_cell].insert(node.cell);
   }
   const std::size_t expected_fine_cells = ExpectedFineCellCount(ratio);
 
-  // Index connected fine links that stay inside one coarse cell. This keeps the
-  // per-cell union pass proportional to local links instead of all fine links.
-  std::map<CoarseCellIndex, std::vector<const TerrainConnection *>>
+  // Index connected fine links that stay inside one coarse cell using an
+  // unordered hash table instead of an RB-tree.
+  std::unordered_map<CoarseCellIndex, std::vector<const TerrainConnection *>,
+    CoarseCellIndexHash>
   intra_cell_connections;
+  intra_cell_connections.reserve(cell_nodes.size());
   for (const TerrainConnection & connection : fine_terrain.connections()) {
     if (!connection.IsConnected()) {
       continue;
     }
-    const auto source_iterator = id_to_fine_index.find(connection.source);
-    const auto target_iterator = id_to_fine_index.find(connection.target);
-    if (source_iterator == id_to_fine_index.end() ||
-      target_iterator == id_to_fine_index.end())
+    const std::size_t src_idx = fine_terrain.NodeIndex(connection.source);
+    const std::size_t dst_idx = fine_terrain.NodeIndex(connection.target);
+    if (src_idx == TerrainSnapshot::kInvalidNodeIndex ||
+      dst_idx == TerrainSnapshot::kInvalidNodeIndex)
     {
       continue;
     }
-    const TerrainNode & source = fine_nodes[source_iterator->second];
-    const TerrainNode & target = fine_nodes[target_iterator->second];
+    const TerrainNode & source = fine_nodes[src_idx];
+    const TerrainNode & target = fine_nodes[dst_idx];
     const CoarseCellIndex source_cell{CoarseIndex(source.cell.x, ratio),
       CoarseIndex(source.cell.y, ratio)};
     const CoarseCellIndex target_cell{CoarseIndex(target.cell.x, ratio),
@@ -576,27 +570,34 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
 
   // Union fine surfaces inside one coarse cell only when an explicit fine
   // candidate connection exists and the merged group stays inside the
-  // independent Z tolerance. Grouping never uses local ordering or shared XY
-  // alone, so same-cell split surfaces cannot be merged implicitly.
+  // independent Z tolerance.
   std::vector<CoarseSurfaceSummary> surfaces;
+  surfaces.reserve(cell_nodes.size());
   std::unordered_map<TerrainNodeId, FineToCoarseMapping> mapping;
   mapping.reserve(fine_nodes.size());
-  std::map<FineCellIndex, std::vector<CoarseSurfaceId>> fine_cell_surfaces;
+  std::vector<CoarseSurfaceId> fine_idx_to_surface(fine_nodes.size(), 0U);
+  std::unordered_map<FineCellIndex, std::vector<CoarseSurfaceId>, FineCellIndexHash>
+    fine_cell_surfaces;
+  constexpr std::size_t kInvalidLocal = static_cast<std::size_t>(-1);
+  std::vector<std::size_t> fine_to_local(fine_nodes.size(), kInvalidLocal);
+  std::vector<FineCellIndex> cell_scratch;
   CoarseSurfaceId next_surface_id = 1;
   for (const auto & cell_entry : cell_nodes) {
     const CoarseCellIndex & coarse_cell = cell_entry.first;
     const std::vector<std::size_t> & indices = cell_entry.second;
-    const auto observed_cells = coarse_fine_cells.find(coarse_cell);
-    const std::size_t observed_fine_cell_count =
-      observed_cells == coarse_fine_cells.end() ?
-      0U :
-      observed_cells->second.size();
+    // Count unique observed fine cells inside this coarse cell without std::set.
+    cell_scratch.clear();
+    cell_scratch.reserve(indices.size());
+    for (const std::size_t fidx : indices) {
+      cell_scratch.push_back(fine_nodes[fidx].cell);
+    }
+    std::sort(cell_scratch.begin(), cell_scratch.end());
+    cell_scratch.erase(
+      std::unique(cell_scratch.begin(), cell_scratch.end()), cell_scratch.end());
     const bool has_missing_fine_cells =
-      observed_fine_cell_count < expected_fine_cells;
-    std::unordered_map<std::size_t, std::size_t> local_position;
-    local_position.reserve(indices.size());
+      cell_scratch.size() < expected_fine_cells;
     for (std::size_t local = 0; local < indices.size(); ++local) {
-      local_position.emplace(indices[local], local);
+      fine_to_local[indices[local]] = local;
     }
     DisjointSet sets(indices.size());
     std::vector<double> group_z_min(indices.size());
@@ -608,8 +609,6 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
     }
     const auto local_connections = intra_cell_connections.find(coarse_cell);
     if (local_connections != intra_cell_connections.end()) {
-      // Sort by endpoint IDs so chained tolerance decisions are independent of
-      // the snapshot's connection storage order.
       std::vector<const TerrainConnection *> ordered_connections =
         local_connections->second;
       std::sort(
@@ -621,17 +620,15 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
           return lhs->target < rhs->target;
         });
       for (const TerrainConnection * connection : ordered_connections) {
-        const auto source_position = local_position.find(
-          id_to_fine_index.at(connection->source));
-        const auto target_position = local_position.find(
-          id_to_fine_index.at(connection->target));
-        if (source_position == local_position.end() ||
-          target_position == local_position.end())
-        {
+        const std::size_t src_local =
+          fine_to_local[fine_terrain.NodeIndex(connection->source)];
+        const std::size_t dst_local =
+          fine_to_local[fine_terrain.NodeIndex(connection->target)];
+        if (src_local == kInvalidLocal || dst_local == kInvalidLocal) {
           continue;
         }
-        const std::size_t first_root = sets.Find(source_position->second);
-        const std::size_t second_root = sets.Find(target_position->second);
+        const std::size_t first_root = sets.Find(src_local);
+        const std::size_t second_root = sets.Find(dst_local);
         if (first_root == second_root) {
           continue;
         }
@@ -648,20 +645,26 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
         group_z_max[merged_root] = merged_max;
       }
     }
-
-    std::map<std::size_t, std::vector<std::size_t>> groups;
-    for (std::size_t local = 0; local < indices.size(); ++local) {
-      groups[sets.Find(local)].push_back(indices[local]);
+    for (const std::size_t fidx : indices) {
+      fine_to_local[fidx] = kInvalidLocal;
     }
+
+    std::vector<std::size_t> root_to_group(indices.size(), kInvalidLocal);
     std::vector<std::vector<std::size_t>> ordered_groups;
-    ordered_groups.reserve(groups.size());
-    for (auto & group : groups) {
+    for (std::size_t local = 0; local < indices.size(); ++local) {
+      const std::size_t root = sets.Find(local);
+      if (root_to_group[root] == kInvalidLocal) {
+        root_to_group[root] = ordered_groups.size();
+        ordered_groups.emplace_back();
+      }
+      ordered_groups[root_to_group[root]].push_back(indices[local]);
+    }
+    for (auto & group : ordered_groups) {
       std::sort(
-        group.second.begin(), group.second.end(),
+        group.begin(), group.end(),
         [&fine_nodes](std::size_t lhs, std::size_t rhs) {
           return fine_nodes[lhs].id < fine_nodes[rhs].id;
         });
-      ordered_groups.push_back(std::move(group.second));
     }
     std::sort(
       ordered_groups.begin(), ordered_groups.end(),
@@ -762,43 +765,35 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
         summary.reason = ProhibitedReason::kExcessiveLayers;
         summary.contains_prohibited = true;
       }
-      for (const TerrainNodeId fine_node : summary.fine_nodes) {
+      for (const std::size_t fine_idx : group) {
+        fine_idx_to_surface[fine_idx] = summary.id;
         mapping.emplace(
-          fine_node,
+          fine_nodes[fine_idx].id,
           FineToCoarseMapping{coarse_cell, summary.id,
             summary.local_surface_index});
       }
-      for (const FineCellIndex & fine_cell : group_fine_cells) {
-        fine_cell_surfaces[fine_cell].push_back(summary.id);
+      if (ordered_groups.size() > 1U) {
+        for (const FineCellIndex & fine_cell : group_fine_cells) {
+          fine_cell_surfaces[fine_cell].push_back(summary.id);
+        }
       }
       surfaces.push_back(std::move(summary));
     }
   }
 
-  // Derive coarse edges from connected fine candidate links. Only supported
-  // endpoints are linked; unknown/prohibited summaries remain isolated.
-  std::unordered_map<CoarseSurfaceId, std::size_t> summary_index;
-  summary_index.reserve(surfaces.size());
-  for (std::size_t index = 0; index < surfaces.size(); ++index) {
-    summary_index.emplace(surfaces[index].id, index);
-  }
-
-  // Resolve explicit same-fine-cell no-link relations. Surfaces from the same
-  // fine cell were split as distinct support models and have no fine candidate
-  // link, so they are never merged by the union pass above. Recording the
-  // relation keeps that kSameCellNoLink contract visible to coarse consumers.
+  // Resolve explicit same-fine-cell no-link relations (only multi-layer cells).
+  // Surface IDs are sequential 1..surfaces.size(), so indexing is O(1).
   for (const auto & entry : fine_cell_surfaces) {
     const std::vector<CoarseSurfaceId> & ids = entry.second;
     if (ids.size() < 2U) {
       continue;
     }
     for (const CoarseSurfaceId id : ids) {
-      const auto surface_iterator = summary_index.find(id);
-      if (surface_iterator == summary_index.end()) {
+      if (id == 0U || id > surfaces.size()) {
         continue;
       }
       std::vector<CoarseSurfaceId> & relations =
-        surfaces[surface_iterator->second].same_cell_no_link_surfaces;
+        surfaces[static_cast<std::size_t>(id - 1U)].same_cell_no_link_surfaces;
       for (const CoarseSurfaceId other : ids) {
         if (other != id) {
           relations.push_back(other);
@@ -809,44 +804,39 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
   for (CoarseSurfaceSummary & surface : surfaces) {
     std::vector<CoarseSurfaceId> & relations =
       surface.same_cell_no_link_surfaces;
+    if (relations.empty()) {
+      continue;
+    }
     std::sort(relations.begin(), relations.end());
     relations.erase(
       std::unique(relations.begin(), relations.end()), relations.end());
     surface.same_cell_no_link = !relations.empty();
   }
 
-  std::map<std::pair<CoarseSurfaceId, CoarseSurfaceId>,
-    CoarseTerrainConnection>
-  edge_map;
+  std::unordered_map<std::uint64_t, CoarseTerrainConnection> edge_map;
+  edge_map.reserve(surfaces.size() * 4U + 16U);
   for (const TerrainConnection & connection : fine_terrain.connections()) {
     if (!connection.IsConnected()) {
       continue;
     }
-    const auto source_mapping = mapping.find(connection.source);
-    const auto target_mapping = mapping.find(connection.target);
-    if (source_mapping == mapping.end() ||
-      target_mapping == mapping.end() ||
-      source_mapping->second.surface_id == target_mapping->second.surface_id)
+    const std::size_t src_idx = fine_terrain.NodeIndex(connection.source);
+    const std::size_t dst_idx = fine_terrain.NodeIndex(connection.target);
+    if (src_idx == TerrainSnapshot::kInvalidNodeIndex ||
+      dst_idx == TerrainSnapshot::kInvalidNodeIndex)
     {
       continue;
     }
-    const CoarseSurfaceId first =
-      std::min(
-      source_mapping->second.surface_id,
-      target_mapping->second.surface_id);
-    const CoarseSurfaceId second =
-      std::max(
-      source_mapping->second.surface_id,
-      target_mapping->second.surface_id);
-    const auto first_index = summary_index.find(first);
-    const auto second_index = summary_index.find(second);
-    if (first_index == summary_index.end() ||
-      second_index == summary_index.end())
-    {
+    const CoarseSurfaceId src_surf = fine_idx_to_surface[src_idx];
+    const CoarseSurfaceId dst_surf = fine_idx_to_surface[dst_idx];
+    if (src_surf == 0U || dst_surf == 0U || src_surf == dst_surf) {
       continue;
     }
-    const CoarseSurfaceSummary & first_summary = surfaces[first_index->second];
-    const CoarseSurfaceSummary & second_summary = surfaces[second_index->second];
+    const CoarseSurfaceId first = std::min(src_surf, dst_surf);
+    const CoarseSurfaceId second = std::max(src_surf, dst_surf);
+    const CoarseSurfaceSummary & first_summary =
+      surfaces[static_cast<std::size_t>(first - 1U)];
+    const CoarseSurfaceSummary & second_summary =
+      surfaces[static_cast<std::size_t>(second - 1U)];
     if (!first_summary.IsSupported() || !second_summary.IsSupported()) {
       continue;
     }
@@ -863,7 +853,9 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
     edge.cost = std::sqrt(
       edge.horizontal_distance * edge.horizontal_distance +
       edge.height_delta * edge.height_delta);
-    const auto key = std::make_pair(first, second);
+    const std::uint64_t key =
+      (static_cast<std::uint64_t>(first) << 32U) |
+      static_cast<std::uint64_t>(second);
     const auto existing = edge_map.find(key);
     if (existing == edge_map.end() || edge.cost < existing->second.cost) {
       edge_map[key] = edge;
@@ -874,6 +866,12 @@ CoarseBuildResult CoarseTerrainMapBuilder::Build(
   for (auto & entry : edge_map) {
     connections.push_back(std::move(entry.second));
   }
+  std::sort(
+    connections.begin(), connections.end(),
+    [](const CoarseTerrainConnection & lhs, const CoarseTerrainConnection & rhs) {
+      if (lhs.source != rhs.source) {return lhs.source < rhs.source;}
+      return lhs.target < rhs.target;
+    });
 
   CoarseTerrainMetadata metadata;
   metadata.frame_id = fine_terrain.frame_id();

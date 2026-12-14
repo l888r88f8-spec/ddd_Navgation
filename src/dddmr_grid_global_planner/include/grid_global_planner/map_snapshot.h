@@ -98,6 +98,11 @@ public:
   // Returns the node for one ID, or nullptr when the ID is absent.
   const TerrainNode * FindNode(TerrainNodeId id) const noexcept;
 
+  // Returns the dense 0..N-1 index for one node ID, or kInvalidNodeIndex if absent.
+  static constexpr std::size_t kInvalidNodeIndex =
+    static_cast<std::size_t>(-1);
+  std::size_t NodeIndex(TerrainNodeId id) const noexcept;
+
   // Returns the unique node at a world XY point. Ambiguous multi-layer cells
   // return nullptr so callers cannot silently pick a deck.
   const TerrainNode * FindNodeForPoint(const Point3 & point) const noexcept;
@@ -257,18 +262,23 @@ private:
     FineCellIndexHash>
   cell_to_patch_ids_;
   std::unordered_map<TerrainNodeId, std::uint64_t> node_to_patch_id_;
+  bool dense_ids_ {false};
   std::unordered_map<TerrainNodeId, std::size_t> id_to_index_;
+  bool use_cell_grid_ {false};
+  std::int64_t cell_min_x_ {0};
+  std::int64_t cell_max_x_ {0};
+  std::int64_t cell_min_y_ {0};
+  std::int64_t cell_max_y_ {0};
+  std::int64_t cell_span_y_ {0};
+  std::vector<std::vector<TerrainNodeId>> cell_grid_;
   std::unordered_map<FineCellIndex, std::vector<TerrainNodeId>,
     FineCellIndexHash>
   cell_to_nodes_;
-  std::unordered_map<TerrainNodeId, std::vector<std::size_t>>
-  node_to_connections_;
-  std::unordered_map<TerrainNodeId, std::vector<TerrainNodeId>>
-  connected_neighbors_;
+  std::vector<std::vector<std::size_t>> node_to_connections_;
+  std::vector<std::vector<TerrainNodeId>> connected_neighbors_;
   // Stable connected-component label per node (the smallest node ID in the
-  // component). Precomputed so deck continuity never depends on a traversal
-  // budget or on the order in which frontier nodes happen to be visited.
-  std::unordered_map<TerrainNodeId, TerrainNodeId> component_label_;
+  // component). Indexed by dense node order (0..N-1).
+  std::vector<TerrainNodeId> component_label_;
   // Separate immutable evidence families, indexed by node order. Positive
   // infinity means "no seed of this family"; both arrays are built once from
   // validated adjacency and are never mutated afterward.

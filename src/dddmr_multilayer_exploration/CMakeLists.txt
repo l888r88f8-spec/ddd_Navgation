@@ -56,6 +56,10 @@ target_link_libraries(multilayer_exploration_core PUBLIC
   ${GRID_TERRAIN_CORE_LIBRARY}
   Threads::Threads
 )
+find_package(CUDAToolkit QUIET)
+if(CUDAToolkit_FOUND)
+  target_link_libraries(multilayer_exploration_core PUBLIC CUDA::cudart)
+endif()
 
 add_executable(multilayer_explorer_node
   src/multilayer_explorer_node.cpp

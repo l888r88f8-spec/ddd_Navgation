@@ -59,6 +59,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
+#include "std_msgs/msg/byte_multi_array.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "tf2_ros/buffer.hpp"
@@ -648,6 +649,7 @@ private:
     wheel_debug_publisher_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr stage_publisher_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr metrics_publisher_;
+  rclcpp::Publisher<std_msgs::msg::ByteMultiArray>::SharedPtr online_snapshot_publisher_;
 
   std::thread planning_thread_;
   std::thread ingest_thread_;

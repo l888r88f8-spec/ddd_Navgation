@@ -130,14 +130,13 @@ double TerrainBoundaryEvidencePenalty(
 double TerrainSnapshot::SupportBoundaryDistanceM(
   TerrainNodeId id) const noexcept
 {
-  const auto iterator = id_to_index_.find(id);
-  if (iterator == id_to_index_.end() ||
-    iterator->second >= measured_support_boundary_distances_m_.size() ||
-    iterator->second >= insufficient_connection_distances_m_.size())
+  const std::size_t index = NodeIndex(id);
+  if (index == kInvalidNodeIndex ||
+    index >= measured_support_boundary_distances_m_.size() ||
+    index >= insufficient_connection_distances_m_.size())
   {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  const std::size_t index = iterator->second;
   const double measured = measured_support_boundary_distances_m_[index];
   const double insufficient = insufficient_connection_distances_m_[index];
   const bool measured_known = std::isfinite(measured);
@@ -151,48 +150,44 @@ double TerrainSnapshot::SupportBoundaryDistanceM(
   if (insufficient_known) {
     return insufficient;
   }
-  // Neither family has a seed in this component. Positive infinity is the
-  // cache's "no boundary seed" sentinel; guarded penalty callers treat it as
-  // zero contribution, while the legacy TerrainBoundaryPenalty keeps charging
-  // full risk if a caller feeds it directly.
   return std::numeric_limits<double>::infinity();
 }
 
 double TerrainSnapshot::MeasuredSupportBoundaryDistanceM(
   TerrainNodeId id) const noexcept
 {
-  const auto iterator = id_to_index_.find(id);
-  if (iterator == id_to_index_.end() ||
-    iterator->second >= measured_support_boundary_distances_m_.size())
+  const std::size_t index = NodeIndex(id);
+  if (index == kInvalidNodeIndex ||
+    index >= measured_support_boundary_distances_m_.size())
   {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  return measured_support_boundary_distances_m_[iterator->second];
+  return measured_support_boundary_distances_m_[index];
 }
 
 double TerrainSnapshot::InsufficientConnectionDistanceM(
   TerrainNodeId id) const noexcept
 {
-  const auto iterator = id_to_index_.find(id);
-  if (iterator == id_to_index_.end() ||
-    iterator->second >= insufficient_connection_distances_m_.size())
+  const std::size_t index = NodeIndex(id);
+  if (index == kInvalidNodeIndex ||
+    index >= insufficient_connection_distances_m_.size())
   {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  return insufficient_connection_distances_m_[iterator->second];
+  return insufficient_connection_distances_m_[index];
 }
 
 SupportBoundaryClassification TerrainSnapshot::SupportBoundaryClassificationAt(
   TerrainNodeId id) const noexcept
 {
   SupportBoundaryClassification classification;
-  const auto iterator = id_to_index_.find(id);
-  if (iterator == id_to_index_.end() ||
-    iterator->second >= support_boundary_classifications_.size())
+  const std::size_t index = NodeIndex(id);
+  if (index == kInvalidNodeIndex ||
+    index >= support_boundary_classifications_.size())
   {
     return classification;
   }
-  return support_boundary_classifications_[iterator->second];
+  return support_boundary_classifications_[index];
 }
 
 void TerrainSnapshot::BuildSupportBoundaryDistances()
@@ -218,14 +213,10 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
     kKnownRejection = 2,
   };
   const auto link_evidence =
-    [this](TerrainNodeId first, TerrainNodeId second) {
-      const auto iterator = node_to_connections_.find(first);
-      if (iterator == node_to_connections_.end()) {
-        return LinkEvidence::kInsufficient;
-      }
+    [this](std::size_t first_idx, TerrainNodeId first, TerrainNodeId second) {
       bool found = false;
       bool insufficient = false;
-      for (const std::size_t connection_index : iterator->second) {
+      for (const std::size_t connection_index : node_to_connections_[first_idx]) {
         const TerrainConnection & connection = connections_[connection_index];
         if (!((connection.source == first &&
           connection.target == second) ||
@@ -252,9 +243,6 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
 
   for (std::size_t index = 0; index < nodes_.size(); ++index) {
     const TerrainNode & node = nodes_[index];
-    // Unsupported surfaces carry no traversable support. They keep the legacy
-    // zero compatibility distance so callers that still treat them as hard
-    // states retain full risk, but they are never propagation sources.
     if (!node.IsSupported()) {
       measured_support_boundary_distances_m_[index] = 0.0;
       insufficient_connection_distances_m_[index] = 0.0;
@@ -265,24 +253,20 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
     for (const auto & direction : kBoundaryDirections) {
       const FineCellIndex neighbor_cell{
         node.cell.x + direction[0], node.cell.y + direction[1]};
-      const auto cell_iterator = cell_to_nodes_.find(neighbor_cell);
+      const auto * cell_nodes = FindNodesInCell(neighbor_cell);
       bool connected = false;
       bool insufficient = false;
-      if (cell_iterator != cell_to_nodes_.end()) {
-        for (const TerrainNodeId neighbor_id : cell_iterator->second) {
+      if (cell_nodes != nullptr) {
+        for (const TerrainNodeId neighbor_id : *cell_nodes) {
           const TerrainNode * other = FindNode(neighbor_id);
           if (other == nullptr) {
             continue;
           }
           if (!other->IsSupported()) {
-            // Prohibited/unknown surfaces are known non-support, not a viable
-            // same-deck candidate. The direction remains a measured end.
             continue;
           }
-          const LinkEvidence evidence = link_evidence(node.id, other->id);
+          const LinkEvidence evidence = link_evidence(index, node.id, other->id);
           if (evidence == LinkEvidence::kConnected) {
-            // Any actual connected same-deck neighbor supplies this XY
-            // direction, regardless of other rejected deck candidates here.
             connected = true;
             break;
           }
@@ -297,8 +281,6 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
       if (insufficient) {
         insufficient_edge = true;
       } else {
-        // No viable same-deck candidate, or every candidate is a validated
-        // rejection/prohibited/unsupported surface.
         measured_edge = true;
       }
     }
@@ -314,11 +296,9 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
     support_boundary_classifications_[index] = classification;
   }
 
-  // Multi-source Dijkstra for either family over valid local supported edges
-  // only. Every edge weight is the projected XY grid step, so a deck boundary
-  // is never reached through another floor or a same-XY vertical link.
+  const double diag_step = resolution * std::sqrt(2.0);
   const auto propagate =
-    [this, resolution](std::vector<double> * distances) {
+    [this, resolution, diag_step](std::vector<double> * distances) {
       using QueueEntry = std::pair<double, std::size_t>;
       std::priority_queue<
         QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> frontier;
@@ -334,16 +314,12 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
           continue;
         }
         const TerrainNode & node = nodes_[entry.second];
-        const auto * neighbors = ConnectedNeighbors(node.id);
-        if (neighbors == nullptr) {
-          continue;
-        }
-        for (const TerrainNodeId neighbor_id : *neighbors) {
-          const auto neighbor_iterator = id_to_index_.find(neighbor_id);
-          if (neighbor_iterator == id_to_index_.end()) {
+        const auto & neighbors = connected_neighbors_[entry.second];
+        for (const TerrainNodeId neighbor_id : neighbors) {
+          const std::size_t neighbor_index = NodeIndex(neighbor_id);
+          if (neighbor_index == kInvalidNodeIndex) {
             continue;
           }
-          const std::size_t neighbor_index = neighbor_iterator->second;
           const TerrainNode & other = nodes_[neighbor_index];
           if (!other.IsSupported()) {
             continue;
@@ -355,9 +331,7 @@ void TerrainSnapshot::BuildSupportBoundaryDistances()
           {
             continue;
           }
-          const double step =
-            resolution * std::hypot(
-            static_cast<double>(dx), static_cast<double>(dy));
+          const double step = (dx != 0 && dy != 0) ? diag_step : resolution;
           const double candidate = entry.first + step;
           if (candidate < (*distances)[neighbor_index]) {
             (*distances)[neighbor_index] = candidate;

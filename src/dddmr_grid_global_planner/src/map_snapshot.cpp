@@ -88,18 +88,20 @@ TerrainSnapshot::TerrainSnapshot(
     RejectSnapshot("origin is outside the safe world coordinate bound");
   }
 
-  id_to_index_.reserve(nodes_.size());
-  for (std::size_t index = 0; index < nodes_.size(); ++index) {
+  const std::size_t n_nodes = nodes_.size();
+  dense_ids_ = true;
+  std::int64_t min_cx = std::numeric_limits<std::int64_t>::max();
+  std::int64_t max_cx = std::numeric_limits<std::int64_t>::min();
+  std::int64_t min_cy = std::numeric_limits<std::int64_t>::max();
+  std::int64_t max_cy = std::numeric_limits<std::int64_t>::min();
+  for (std::size_t index = 0; index < n_nodes; ++index) {
     const TerrainNode & node = nodes_[index];
     if (node.id == kInvalidTerrainNodeId) {
       RejectSnapshot("node ID zero is reserved");
     }
-    if (!id_to_index_.emplace(node.id, index).second) {
-      RejectSnapshot("duplicate node ID " + std::to_string(node.id));
+    if (node.id != static_cast<TerrainNodeId>(index + 1U)) {
+      dense_ids_ = false;
     }
-    // Keep an empty adjacency entry for isolated nodes so ConnectedNeighbors
-    // can distinguish an absent ID from a node with no connected neighbors.
-    connected_neighbors_.try_emplace(node.id);
     if (!IsSafeFineCell(node.cell)) {
       RejectSnapshot(
         "node " + std::to_string(node.id) +
@@ -129,9 +131,53 @@ TerrainSnapshot::TerrainSnapshot(
         "supported node " + std::to_string(node.id) +
         " has a prohibited reason");
     }
-    cell_to_nodes_[node.cell].push_back(node.id);
+    if (node.cell.x < min_cx) {min_cx = node.cell.x;}
+    if (node.cell.x > max_cx) {max_cx = node.cell.x;}
+    if (node.cell.y < min_cy) {min_cy = node.cell.y;}
+    if (node.cell.y > max_cy) {max_cy = node.cell.y;}
   }
-  node_to_connections_.reserve(nodes_.size());
+
+  if (!dense_ids_) {
+    id_to_index_.reserve(n_nodes);
+    for (std::size_t index = 0; index < n_nodes; ++index) {
+      if (!id_to_index_.emplace(nodes_[index].id, index).second) {
+        RejectSnapshot("duplicate node ID " + std::to_string(nodes_[index].id));
+      }
+    }
+  }
+
+  if (n_nodes > 0U) {
+    const std::int64_t span_x = max_cx - min_cx + 1;
+    const std::int64_t span_y = max_cy - min_cy + 1;
+    constexpr std::int64_t kMaxFlatCellGrid = 2'000'000;
+    if (span_x > 0 && span_y > 0 &&
+      span_x <= kMaxFlatCellGrid / std::max<std::int64_t>(1, span_y))
+    {
+      use_cell_grid_ = true;
+      cell_min_x_ = min_cx;
+      cell_max_x_ = max_cx;
+      cell_min_y_ = min_cy;
+      cell_max_y_ = max_cy;
+      cell_span_y_ = span_y;
+      cell_grid_.resize(static_cast<std::size_t>(span_x * span_y));
+      for (const TerrainNode & node : nodes_) {
+        const std::size_t flat = static_cast<std::size_t>(
+          (node.cell.x - min_cx) * span_y + (node.cell.y - min_cy));
+        cell_grid_[flat].push_back(node.id);
+      }
+    } else {
+      cell_to_nodes_.reserve(n_nodes);
+      for (const TerrainNode & node : nodes_) {
+        cell_to_nodes_[node.cell].push_back(node.id);
+      }
+    }
+  }
+
+  node_to_connections_.resize(n_nodes);
+  connected_neighbors_.resize(n_nodes);
+  // Pre-count degrees in one pass to avoid repeated reallocations.
+  std::vector<std::uint32_t> conn_deg(n_nodes, 0U);
+  std::vector<std::uint32_t> nbr_deg(n_nodes, 0U);
   for (std::size_t index = 0; index < connections_.size(); ++index) {
     const TerrainConnection & connection = connections_[index];
     if (connection.source == kInvalidTerrainNodeId ||
@@ -142,22 +188,37 @@ TerrainSnapshot::TerrainSnapshot(
     if (connection.source == connection.target) {
       RejectSnapshot("connection links a node to itself");
     }
-    if (id_to_index_.find(connection.source) == id_to_index_.end() ||
-      id_to_index_.find(connection.target) == id_to_index_.end())
-    {
+    const std::size_t src_idx = NodeIndex(connection.source);
+    const std::size_t dst_idx = NodeIndex(connection.target);
+    if (src_idx == kInvalidNodeIndex || dst_idx == kInvalidNodeIndex) {
       RejectSnapshot("connection references an unknown node ID");
     }
-    node_to_connections_[connection.source].push_back(index);
-    node_to_connections_[connection.target].push_back(index);
+    ++conn_deg[src_idx];
+    ++conn_deg[dst_idx];
     if (connection.IsConnected()) {
-      connected_neighbors_[connection.source].push_back(connection.target);
-      connected_neighbors_[connection.target].push_back(connection.source);
+      ++nbr_deg[src_idx];
+      ++nbr_deg[dst_idx];
+    }
+  }
+  for (std::size_t i = 0; i < n_nodes; ++i) {
+    if (conn_deg[i] > 0U) {node_to_connections_[i].reserve(conn_deg[i]);}
+    if (nbr_deg[i] > 0U) {connected_neighbors_[i].reserve(nbr_deg[i]);}
+  }
+  for (std::size_t index = 0; index < connections_.size(); ++index) {
+    const TerrainConnection & connection = connections_[index];
+    const std::size_t src_idx = NodeIndex(connection.source);
+    const std::size_t dst_idx = NodeIndex(connection.target);
+    node_to_connections_[src_idx].push_back(index);
+    node_to_connections_[dst_idx].push_back(index);
+    if (connection.IsConnected()) {
+      connected_neighbors_[src_idx].push_back(connection.target);
+      connected_neighbors_[dst_idx].push_back(connection.source);
     }
   }
   // Sort and deduplicate once so connectivity checks see a stable, read-only
   // adjacency list even if duplicate candidate connections were supplied.
-  for (auto & entry : connected_neighbors_) {
-    std::vector<TerrainNodeId> & neighbors = entry.second;
+  for (std::vector<TerrainNodeId> & neighbors : connected_neighbors_) {
+    if (neighbors.size() <= 1U) {continue;}
     std::sort(neighbors.begin(), neighbors.end());
     neighbors.erase(
       std::unique(neighbors.begin(), neighbors.end()),
@@ -165,70 +226,71 @@ TerrainSnapshot::TerrainSnapshot(
   }
 
   // Assign one stable label per connected component while the snapshot is
-  // still being built. The live/offline deck check then compares two O(1)
-  // labels instead of running a budgeted DFS per pose. The label is the
-  // smallest node ID in the component so the result is deterministic and does
-  // not depend on hash iteration order.
-  component_label_.reserve(nodes_.size());
-  std::vector<TerrainNodeId> members;
-  std::vector<TerrainNodeId> component_stack;
-  for (const TerrainNode & node : nodes_) {
-    if (component_label_.find(node.id) != component_label_.end()) {
+  // still being built. Indexed directly by dense node order (zero hash maps).
+  component_label_.assign(n_nodes, kInvalidTerrainNodeId);
+  std::vector<std::size_t> members;
+  std::vector<std::size_t> component_stack;
+  for (std::size_t start_idx = 0; start_idx < n_nodes; ++start_idx) {
+    if (component_label_[start_idx] != kInvalidTerrainNodeId) {
       continue;
     }
+    const TerrainNodeId start_id = nodes_[start_idx].id;
     members.clear();
     component_stack.clear();
-    component_stack.push_back(node.id);
-    component_label_.emplace(node.id, node.id);
+    component_stack.push_back(start_idx);
+    component_label_[start_idx] = start_id;
+    TerrainNodeId label = start_id;
     while (!component_stack.empty()) {
-      const TerrainNodeId current = component_stack.back();
+      const std::size_t current_idx = component_stack.back();
       component_stack.pop_back();
-      members.push_back(current);
-      const auto iterator = connected_neighbors_.find(current);
-      if (iterator == connected_neighbors_.end()) {
-        continue;
-      }
-      for (const TerrainNodeId next : iterator->second) {
-        if (component_label_.emplace(next, node.id).second) {
-          component_stack.push_back(next);
+      members.push_back(current_idx);
+      const TerrainNodeId cur_id = nodes_[current_idx].id;
+      if (cur_id < label) {label = cur_id;}
+      for (const TerrainNodeId next_id : connected_neighbors_[current_idx]) {
+        const std::size_t next_idx = NodeIndex(next_id);
+        if (next_idx != kInvalidNodeIndex &&
+          component_label_[next_idx] == kInvalidTerrainNodeId)
+        {
+          component_label_[next_idx] = start_id;
+          component_stack.push_back(next_idx);
         }
       }
     }
-    TerrainNodeId label = node.id;
-    for (const TerrainNodeId member : members) {
-      label = std::min(label, member);
-    }
-    for (const TerrainNodeId member : members) {
-      component_label_[member] = label;
+    for (const std::size_t member_idx : members) {
+      component_label_[member_idx] = label;
     }
   }
 
-  // Validate measurement evidence after node identity/cell maps exist. A
-  // failure throws before any index is published, so no partial planner
-  // snapshot can be observed.
-  std::string measurement_detail;
-  if (!ValidateMeasurementEvidence(
-      measurement_evidence_, nodes_,
-      metadata_.origin_x, metadata_.origin_y, metadata_.resolution,
-      &measurement_detail))
-  {
-    RejectSnapshot("invalid measurement evidence: " + measurement_detail);
-  }
-  measurement_hash_ = HashMeasurementEvidence(measurement_evidence_);
-  patch_id_to_index_.reserve(measurement_evidence_.patches.size());
-  node_to_patch_id_.reserve(measurement_evidence_.patches.size());
-  for (std::size_t index = 0;
-    index < measurement_evidence_.patches.size(); ++index)
-  {
-    const MeasurementPatch & patch = measurement_evidence_.patches[index];
-    patch_id_to_index_.emplace(patch.id, index);
-    cell_to_patch_ids_[patch.cell].push_back(patch.id);
-    if (patch.node_id != kInvalidTerrainNodeId) {
-      node_to_patch_id_.emplace(patch.node_id, patch.id);
+  // Validate measurement evidence after node identity/cell maps exist. When
+  // empty (e.g., online mapping fast-path or compact snapshots), skip directly.
+  if (!measurement_evidence_.points.empty() || !measurement_evidence_.patches.empty()) {
+    std::string measurement_detail;
+    if (!ValidateMeasurementEvidence(
+        measurement_evidence_, nodes_,
+        metadata_.origin_x, metadata_.origin_y, metadata_.resolution,
+        &measurement_detail))
+    {
+      RejectSnapshot("invalid measurement evidence: " + measurement_detail);
     }
-  }
-  for (auto & entry : cell_to_patch_ids_) {
-    std::sort(entry.second.begin(), entry.second.end());
+    measurement_hash_ = HashMeasurementEvidence(measurement_evidence_);
+    patch_id_to_index_.reserve(measurement_evidence_.patches.size());
+    node_to_patch_id_.reserve(measurement_evidence_.patches.size());
+    cell_to_patch_ids_.reserve(measurement_evidence_.patches.size());
+    for (std::size_t index = 0;
+      index < measurement_evidence_.patches.size(); ++index)
+    {
+      const MeasurementPatch & patch = measurement_evidence_.patches[index];
+      patch_id_to_index_.emplace(patch.id, index);
+      cell_to_patch_ids_[patch.cell].push_back(patch.id);
+      if (patch.node_id != kInvalidTerrainNodeId) {
+        node_to_patch_id_.emplace(patch.node_id, patch.id);
+      }
+    }
+    for (auto & entry : cell_to_patch_ids_) {
+      std::sort(entry.second.begin(), entry.second.end());
+    }
+  } else {
+    measurement_hash_ = 0U;
   }
 
   // Adjacency, component labels and all structural validation are complete.
@@ -268,13 +330,28 @@ const MeasurementPatch * TerrainSnapshot::FindMeasurementPatchForNode(
   return FindMeasurementPatch(iterator->second);
 }
 
-const TerrainNode * TerrainSnapshot::FindNode(TerrainNodeId id) const noexcept
+std::size_t TerrainSnapshot::NodeIndex(TerrainNodeId id) const noexcept
 {
+  if (dense_ids_) {
+    if (id >= 1U && id <= nodes_.size()) {
+      return static_cast<std::size_t>(id - 1U);
+    }
+    return kInvalidNodeIndex;
+  }
   const auto iterator = id_to_index_.find(id);
   if (iterator == id_to_index_.end()) {
+    return kInvalidNodeIndex;
+  }
+  return iterator->second;
+}
+
+const TerrainNode * TerrainSnapshot::FindNode(TerrainNodeId id) const noexcept
+{
+  const std::size_t idx = NodeIndex(id);
+  if (idx == kInvalidNodeIndex) {
     return nullptr;
   }
-  return &nodes_[iterator->second];
+  return &nodes_[idx];
 }
 
 const TerrainNode * TerrainSnapshot::FindNodeForPoint(
@@ -289,16 +366,27 @@ const TerrainNode * TerrainSnapshot::FindNodeForPoint(
   if (!cell.has_value()) {
     return nullptr;
   }
-  const auto iterator = cell_to_nodes_.find(*cell);
-  if (iterator == cell_to_nodes_.end() || iterator->second.size() != 1U) {
+  const auto * ids = FindNodesInCell(*cell);
+  if (ids == nullptr || ids->size() != 1U) {
     return nullptr;
   }
-  return FindNode(iterator->second.front());
+  return FindNode(ids->front());
 }
 
 const std::vector<TerrainNodeId> * TerrainSnapshot::FindNodesInCell(
   const FineCellIndex & cell) const noexcept
 {
+  if (use_cell_grid_) {
+    if (cell.x < cell_min_x_ || cell.x > cell_max_x_ ||
+      cell.y < cell_min_y_ || cell.y > cell_max_y_)
+    {
+      return nullptr;
+    }
+    const std::size_t flat = static_cast<std::size_t>(
+      (cell.x - cell_min_x_) * cell_span_y_ + (cell.y - cell_min_y_));
+    const auto & bucket = cell_grid_[flat];
+    return bucket.empty() ? nullptr : &bucket;
+  }
   const auto iterator = cell_to_nodes_.find(cell);
   if (iterator == cell_to_nodes_.end()) {
     return nullptr;
@@ -316,21 +404,21 @@ std::vector<TerrainNodeId> TerrainSnapshot::NodesInCell(
 const std::vector<TerrainNodeId> * TerrainSnapshot::ConnectedNeighbors(
   TerrainNodeId id) const noexcept
 {
-  const auto iterator = connected_neighbors_.find(id);
-  if (iterator == connected_neighbors_.end()) {
+  const std::size_t idx = NodeIndex(id);
+  if (idx == kInvalidNodeIndex) {
     return nullptr;
   }
-  return &iterator->second;
+  return &connected_neighbors_[idx];
 }
 
 const TerrainConnection * TerrainSnapshot::FindConnection(
   TerrainNodeId first, TerrainNodeId second) const noexcept
 {
-  const auto iterator = node_to_connections_.find(first);
-  if (iterator == node_to_connections_.end()) {
+  const std::size_t idx = NodeIndex(first);
+  if (idx == kInvalidNodeIndex) {
     return nullptr;
   }
-  for (const std::size_t index : iterator->second) {
+  for (const std::size_t index : node_to_connections_[idx]) {
     const TerrainConnection & connection = connections_[index];
     if ((connection.source == first && connection.target == second) ||
       (connection.source == second && connection.target == first))
@@ -367,17 +455,15 @@ bool TerrainSnapshot::AreConnected(
   if (max_nodes == 0) {
     return false;
   }
+  const std::size_t first_idx = NodeIndex(first);
   if (first == second) {
-    return FindNode(first) != nullptr;
+    return first_idx != kInvalidNodeIndex;
   }
-  const auto first_label = component_label_.find(first);
-  const auto second_label = component_label_.find(second);
-  if (first_label == component_label_.end() ||
-    second_label == component_label_.end())
-  {
+  const std::size_t second_idx = NodeIndex(second);
+  if (first_idx == kInvalidNodeIndex || second_idx == kInvalidNodeIndex) {
     return false;
   }
-  return first_label->second == second_label->second;
+  return component_label_[first_idx] == component_label_[second_idx];
 }
 
 ObstacleLayer::ObstacleLayer(

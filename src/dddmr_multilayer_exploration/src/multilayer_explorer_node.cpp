@@ -5,6 +5,7 @@
 
 #include "dddmr_sys_core/action/p_to_p_move_base.hpp"
 #include "grid_global_planner/offline_static_map.h"
+#include "grid_global_planner/offline_static_map_io.h"
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -17,6 +18,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/byte_multi_array.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
@@ -192,14 +194,21 @@ public:
       p2p_client_ = rclcpp_action::create_client<PToPMoveBase>(this, p2p_action_name_);
 
       if (!run_mapper_) {
-        external_ground_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-          ground_cloud_topic_, map_qos,
-          std::bind(
-            &MultilayerExplorerNode::onExternalGroundCloud, this, std::placeholders::_1));
-        external_obstacle_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-          obstacle_cloud_topic_, map_qos,
-          std::bind(
-            &MultilayerExplorerNode::onExternalObstacleCloud, this, std::placeholders::_1));
+        if (use_planner_snapshot_) {
+          planner_snapshot_sub_ = create_subscription<std_msgs::msg::ByteMultiArray>(
+            planner_snapshot_topic_, map_qos,
+            std::bind(
+              &MultilayerExplorerNode::onPlannerSnapshot, this, std::placeholders::_1));
+        } else {
+          external_ground_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+            ground_cloud_topic_, map_qos,
+            std::bind(
+              &MultilayerExplorerNode::onExternalGroundCloud, this, std::placeholders::_1));
+          external_obstacle_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+            obstacle_cloud_topic_, map_qos,
+            std::bind(
+              &MultilayerExplorerNode::onExternalObstacleCloud, this, std::placeholders::_1));
+        }
       }
     }
 
@@ -249,6 +258,10 @@ private:
     }
     run_mapper_ = (node_mode_ == "mapper" || node_mode_ == "combined");
     run_explorer_ = (node_mode_ == "explorer" || node_mode_ == "combined");
+    use_planner_snapshot_ = declare_parameter<bool>(
+      "use_planner_snapshot", (!run_mapper_ && run_explorer_));
+    planner_snapshot_topic_ = declare_parameter<std::string>(
+      "planner_snapshot_topic", "/grid_global_planner/online_snapshot");
 
     mapping_backend_ = declare_parameter<std::string>("mapping_backend", "voxel");
     if (mapping_backend_ != "voxel" && mapping_backend_ != "polar") {
@@ -644,12 +657,24 @@ private:
     map_dirty_ = true;
   }
 
+  void onPlannerSnapshot(const std_msgs::msg::ByteMultiArray::ConstSharedPtr msg)
+  {
+    if (!msg || msg->data.empty()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    pending_planner_snapshot_ = msg;
+    planner_snapshot_dirty_ = true;
+  }
+
   void onExploreTimer()
   {
     std::vector<Eigen::Vector3f> ground_pts;
     std::vector<Eigen::Vector3f> obstacle_pts;
+    std_msgs::msg::ByteMultiArray::ConstSharedPtr planner_snap_msg;
     Eigen::Isometry3d map_from_base = Eigen::Isometry3d::Identity();
     bool has_map_update = false;
+    bool has_planner_snap = false;
     bool have_odom = false;
     bool do_reset = false;
     bool do_publish_empty = false;
@@ -662,6 +687,11 @@ private:
       reset_explorer_state_ = false;
       do_publish_empty = publish_empty_clouds_;
       publish_empty_clouds_ = false;
+      if (planner_snapshot_dirty_ && pending_planner_snapshot_) {
+        planner_snap_msg = pending_planner_snapshot_;
+        planner_snapshot_dirty_ = false;
+        has_planner_snap = true;
+      }
       if (map_dirty_) {
         if (run_mapper_) {
           if (use_voxel_backend_) {
@@ -698,6 +728,15 @@ private:
       const std::vector<Eigen::Vector3f> empty_pts;
       ground_cloud_pub_->publish(makePointCloud2(empty_pts, global_frame_, now_ros));
       obstacle_cloud_pub_->publish(makePointCloud2(empty_pts, global_frame_, now_ros));
+    }
+
+    if (has_planner_snap && run_explorer_ && planner_snap_msg) {
+      std::shared_ptr<const grid_global_planner::MapSnapshot> decoded;
+      if (grid_global_planner::DeserializeCompactMapSnapshot(
+          planner_snap_msg->data.data(), planner_snap_msg->data.size(), &decoded) && decoded)
+      {
+        latest_snapshot_ = std::move(decoded);
+      }
     }
 
     if (has_map_update) {
@@ -1101,6 +1140,8 @@ private:
   std::string export_grid_map_topic_;
   std::string export_grid_map_path_;
   std::string p2p_action_name_;
+  bool use_planner_snapshot_{false};
+  std::string planner_snapshot_topic_;
   double plan_rate_hz_{1.0};
   double goal_reached_radius_m_{0.80};
   double visited_goal_ttl_sec_{600.0};
@@ -1133,6 +1174,8 @@ private:
   std::vector<Eigen::Vector3f> external_obstacle_pts_;
   bool external_ground_received_{false};
   bool external_obstacle_received_{false};
+  std_msgs::msg::ByteMultiArray::ConstSharedPtr pending_planner_snapshot_;
+  bool planner_snapshot_dirty_{false};
 
   std::shared_ptr<const grid_global_planner::MapSnapshot> latest_snapshot_;
   std::vector<BlacklistedGoal> blacklist_;
@@ -1149,6 +1192,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr lidar_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr external_ground_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr external_obstacle_sub_;
+  rclcpp::Subscription<std_msgs::msg::ByteMultiArray>::SharedPtr planner_snapshot_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr map_path_sub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr ground_cloud_pub_;
