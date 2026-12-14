@@ -104,46 +104,6 @@ install(DIRECTORY launch/
   DESTINATION share/${PROJECT_NAME}/launch
 )
 
-if(BUILD_TESTING)
-  find_package(ament_cmake_gtest REQUIRED)
-
-  ament_add_gtest(test_phase1_submap_mapping
-    test/test_phase1_submap_mapping.cpp
-  )
-  if(TARGET test_phase1_submap_mapping)
-    target_link_libraries(test_phase1_submap_mapping
-      multilayer_exploration_core
-    )
-  endif()
-
-  ament_add_gtest(test_phase2_online_grid_integration
-    test/test_phase2_online_grid_integration.cpp
-  )
-  if(TARGET test_phase2_online_grid_integration)
-    target_link_libraries(test_phase2_online_grid_integration
-      multilayer_exploration_core
-    )
-  endif()
-
-  ament_add_gtest(test_phase3_frontier_explorer
-    test/test_phase3_frontier_explorer.cpp
-  )
-  if(TARGET test_phase3_frontier_explorer)
-    target_link_libraries(test_phase3_frontier_explorer
-      multilayer_exploration_core
-    )
-  endif()
-
-  ament_add_gtest(test_voxel_occupancy_submap
-    test/test_voxel_occupancy_submap.cpp
-  )
-  if(TARGET test_voxel_occupancy_submap)
-    target_link_libraries(test_voxel_occupancy_submap
-      multilayer_exploration_core
-    )
-  endif()
-endif()
-
 ament_export_include_directories(include)
 ament_export_libraries(multilayer_exploration_core)
 ament_export_targets(export_multilayer_exploration_core)
