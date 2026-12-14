@@ -453,6 +453,10 @@ struct MapUpdateWorker::Impl
             event_metrics.kind =
               MapUpdateMetrics::Kind::kTerrainReplacement;
             break;
+          case MapUpdateRequestKind::kSnapshotReplacement:
+            event_metrics.kind =
+              MapUpdateMetrics::Kind::kTerrainReplacement;
+            break;
           case MapUpdateRequestKind::kSourceObservation:
             event_metrics.kind =
               MapUpdateMetrics::Kind::kSourceObservation;
@@ -505,7 +509,12 @@ struct MapUpdateWorker::Impl
         break;
       case MapUpdateRequestKind::kSnapshotAdoption:
         if (request.adopted_snapshot.has_value()) {
-          ProcessAdoption(*request.adopted_snapshot, metrics);
+          ProcessAdoption(*request.adopted_snapshot, metrics, false);
+        }
+        break;
+      case MapUpdateRequestKind::kSnapshotReplacement:
+        if (request.adopted_snapshot.has_value()) {
+          ProcessAdoption(*request.adopted_snapshot, metrics, true);
         }
         break;
       case MapUpdateRequestKind::kSourceObservation:
@@ -543,7 +552,8 @@ struct MapUpdateWorker::Impl
   // deferred source observation is replayed before the first adoption publish.
   void ProcessAdoption(
     const std::shared_ptr<const MapSnapshot> & snapshot,
-    MapUpdateMetrics * metrics)
+    MapUpdateMetrics * metrics,
+    bool is_replacement)
   {
     const auto adoption_start = std::chrono::steady_clock::now();
     if (snapshot == nullptr || !snapshot->IsReady() ||
@@ -565,6 +575,13 @@ struct MapUpdateWorker::Impl
 
     terrain = adopted_terrain;
     coarse = snapshot->coarse_terrain();
+    if (is_replacement && coarse == nullptr) {
+      std::shared_ptr<const CoarseTerrainMap> built_coarse =
+        OverlayCoarseTerrain(nullptr, terrain, {}, options.coarse);
+      if (built_coarse != nullptr && built_coarse->IsUsable()) {
+        coarse = std::move(built_coarse);
+      }
+    }
     base_static_layer_ = snapshot->static_obstacles().tiles_layer();
     base_dynamic_layer_ = snapshot->dynamic_obstacles().tiles_layer();
     static_layer = base_static_layer_;
@@ -574,7 +591,11 @@ struct MapUpdateWorker::Impl
     // is what lets subsequent overlay publishes take the incremental path
     // instead of falling back to a full rebuild with a different policy.
     options.distance = field->options();
-    version = snapshot->obstacle_version();
+    if (is_replacement) {
+      version = std::max(version + 1U, snapshot->obstacle_version());
+    } else {
+      version = snapshot->obstacle_version();
+    }
     latest_terrain_revision.store(
       terrain->revision(), std::memory_order_release);
 
@@ -591,7 +612,19 @@ struct MapUpdateWorker::Impl
       BuildAndPublishObstacles(metrics);
       return;
     }
-    pending_publish_ = snapshot;
+    if (is_replacement &&
+      (version != snapshot->obstacle_version() || coarse != snapshot->coarse_terrain()))
+    {
+      pending_publish_ = MapSnapshot::CreateWithPinnedField(
+        terrain,
+        coarse,
+        snapshot->static_obstacles(),
+        snapshot->dynamic_obstacles(),
+        version,
+        field);
+    } else {
+      pending_publish_ = snapshot;
+    }
     if (metrics != nullptr) {
       metrics->version = version;
       metrics->snapshot_ms = DurationToMs(
@@ -2310,6 +2343,50 @@ struct MapUpdateWorker::Impl
     return MapUpdateResult{MapUpdateStatus::kAccepted, ""};
   }
 
+  MapUpdateResult SubmitReplaceSnapshot(
+    std::shared_ptr<const MapSnapshot> snapshot)
+  {
+    if (snapshot == nullptr) {
+      return MapUpdateResult{MapUpdateStatus::kRejectedInvalid,
+        "replacement snapshot is null"};
+    }
+    if (!snapshot->IsReady()) {
+      return MapUpdateResult{MapUpdateStatus::kRejectedInvalid,
+        "replacement snapshot has no usable fine terrain"};
+    }
+    if (!snapshot->HasReadyDistanceField()) {
+      return MapUpdateResult{MapUpdateStatus::kRejectedInvalid,
+        "replacement snapshot has no ready distance field bound to its terrain"};
+    }
+    std::lock_guard<std::mutex> lock(queue_mutex);
+    if (stop) {
+      return MapUpdateResult{MapUpdateStatus::kStopped,
+        "worker is stopped"};
+    }
+    bool coalesced = false;
+    for (auto it = pending.begin(); it != pending.end(); ) {
+      if (it->kind == MapUpdateRequestKind::kSnapshotReplacement) {
+        it = pending.erase(it);
+        coalesced = true;
+      } else {
+        ++it;
+      }
+    }
+    if (pending.size() + 1U > options.max_pending_batches) {
+      return MapUpdateResult{MapUpdateStatus::kQueueFull,
+        "snapshot replacement queue is at its hard bound"};
+    }
+    Request request;
+    request.kind = MapUpdateRequestKind::kSnapshotReplacement;
+    request.adopted_snapshot = std::move(snapshot);
+    request.enqueued_steady_ns = NowSteadyNs();
+    pending.push_back(std::move(request));
+    queue_cv.notify_one();
+    return MapUpdateResult{
+      coalesced ? MapUpdateStatus::kQueueFullCoalesced : MapUpdateStatus::kAccepted,
+      ""};
+  }
+
   MapUpdateResult SubmitSource(SourceObservationSnapshot observation)
   {
     std::string detail;
@@ -2664,6 +2741,12 @@ MapUpdateResult MapUpdateWorker::AdoptSnapshot(
   std::shared_ptr<const MapSnapshot> snapshot)
 {
   return impl_->SubmitAdoptSnapshot(std::move(snapshot));
+}
+
+MapUpdateResult MapUpdateWorker::ReplaceSnapshot(
+  std::shared_ptr<const MapSnapshot> snapshot)
+{
+  return impl_->SubmitReplaceSnapshot(std::move(snapshot));
 }
 
 MapUpdateResult MapUpdateWorker::SubmitSource(

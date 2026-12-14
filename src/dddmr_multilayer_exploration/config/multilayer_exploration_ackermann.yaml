@@ -1,0 +1,42 @@
+# Hunter SE 阿克曼车（ackermann）多层探索覆盖参数：
+# 离地间隙 80 mm，最大爬坡能力 30°，外接半径 0.52 m，最小转弯半径 ~1.62 m
+multilayer_explorer:
+  ros__parameters:
+    sensor_height_offset: 0.384
+    goal_reached_radius_m: 0.90
+
+    polar:
+      base_contact_height: 0.296
+      max_ground_range_m: 10.0
+      max_ground_slope_deg: 28.0
+      ground_slope_slack: 0.04
+      max_step_height: 0.08
+      max_gap_z_jump_m: 0.35
+      ground_seed_z_tol: 0.12
+      obstacle_min_height: 0.09
+      obstacle_max_height: 0.95
+      drop_obstacle_depth: 0.28
+      blind_spot_fill_radius_m: 2.8
+
+    voxel:
+      max_mapping_range_m: 11.0
+      max_height_above_base_m: 3.0
+      max_ground_thickness_m: 0.16
+      blind_spot_fill_radius_m: 2.5
+
+    grid:
+      layer_gap_threshold_m: 0.35
+      ground_duplicate_tolerance_m: 0.09
+      max_slope_rad: 0.53
+      max_normal_angle_rad: 0.45
+      max_step_height_m: 0.08
+      max_plane_rms_m: 0.06
+      continuous_ground_max_plane_rms_m: 0.08
+      continuous_ground_max_inlier_residual_m: 0.10
+
+    frontier:
+      min_obstacle_clearance_m: 0.55
+      wall_adjacency_clearance_m: 0.45
+      stand_off_distance_m: 0.80
+      heading_weight: 0.80
+      min_goal_distance_m: 0.85

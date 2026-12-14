@@ -120,6 +120,7 @@ int main(int argc, char ** argv)
   bool use_global_obstacles = true;
   bool global_cloud_mode = false;
   bool no_ground_hint = false;
+  bool zero_config_hash = false;
 
   bool mesh_output_specified = false;
   // Defaults match p2p_move_base_grid_localization.yaml so the generated
@@ -208,6 +209,8 @@ int main(int argc, char ** argv)
         static_cast<std::size_t>(std::max(1, std::stoi(need_value(arg))));
     } else if (arg == "--min-obs-z-span") {
       options.min_static_obstacle_z_span_m = std::stod(need_value(arg));
+    } else if (arg == "--zero-config-hash") {
+      zero_config_hash = true;
     } else {
       std::cerr << "ERROR: unknown argument: " << arg << "\n";
       PrintUsage(argv[0]);
@@ -282,8 +285,10 @@ int main(int argc, char ** argv)
     return 1;
   }
 
-  const std::uint64_t config_hash = grid_global_planner::ComputeOfflineGridConfigHash(
-    options, global_cloud_mode, !global_cloud_mode && use_global_obstacles);
+  const std::uint64_t config_hash = zero_config_hash ?
+    0ULL :
+    grid_global_planner::ComputeOfflineGridConfigHash(
+      options, global_cloud_mode, !global_cloud_mode && use_global_obstacles);
 
   std::string io_error;
   if (!grid_global_planner::SaveOfflineGridMap(

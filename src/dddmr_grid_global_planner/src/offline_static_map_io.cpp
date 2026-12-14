@@ -599,7 +599,9 @@ OfflineGridMapLoadResult LoadOfflineGridMap(
     result.detail = "unsupported cache format version: " + std::to_string(version);
     return result;
   }
-  if (verify_config_hash && expected_config_hash != 0ULL && file_hash != expected_config_hash) {
+  if (verify_config_hash && expected_config_hash != 0ULL && file_hash != 0ULL &&
+    file_hash != expected_config_hash)
+  {
     result.config_mismatch = true;
     result.detail = "cache config hash mismatch (offline YAML parameters changed)";
     return result;

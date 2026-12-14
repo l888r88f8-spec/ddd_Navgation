@@ -956,6 +956,15 @@ GridGlobalPlanner::~GridGlobalPlanner()
   if (static_global_subscription_) {
     static_global_subscription_.reset();
   }
+  if (online_ground_subscription_) {
+    online_ground_subscription_.reset();
+  }
+  if (online_obstacle_subscription_) {
+    online_obstacle_subscription_.reset();
+  }
+  if (export_grid_map_subscription_) {
+    export_grid_map_subscription_.reset();
+  }
   // StopThreads() disables/resets the action server before dropping any
   // uncertain goal-handle owner, so Humble's weak server callback cannot publish
   // from the implicit ServerGoalHandle destructor during shutdown.
@@ -1697,7 +1706,20 @@ void GridGlobalPlanner::LoadOfflineConfiguration()
   offline.cache_file = GetStringParameter("offline.cache_file", "");
   offline.auto_save_cache = GetBoolParameter("offline.auto_save_cache", true);
   offline.verify_cache_config = GetBoolParameter("offline.verify_cache_config", true);
-  if (!offline.enabled) {
+
+  auto & online = config_.online_exploration;
+  online.enabled = GetBoolParameter("online_exploration.enabled", false);
+  online.min_rebuild_period_sec = std::max(
+    0.05, GetDoubleParameter("online_exploration.min_rebuild_period_sec", 0.5));
+  online.export_cache_file = GetStringParameter(
+    "online_exploration.export_cache_file", offline.cache_file);
+  online.export_trigger_topic = GetStringParameter(
+    "online_exploration.export_trigger_topic", "~/export_grid_map");
+  if (offline.enabled && online.enabled) {
+    throw std::invalid_argument(
+      "offline.enabled and online_exploration.enabled cannot both be true");
+  }
+  if (!offline.enabled && !online.enabled) {
     return;
   }
   // Default to the legacy ground-only build; global mode is explicit opt-in.
@@ -1833,6 +1855,12 @@ void GridGlobalPlanner::LoadOfflineConfiguration()
   // preserved only when a provider was supplied, so the standalone static demo
   // (no provider) keeps the exact disabled behavior.
   config_.enable_ground_cloud = false;
+  if (config_.online_exploration.enabled) {
+    // Online exploration feeds authoritative ground + static obstacles directly
+    // from the exploration Submap+Surfel manager without static-map source gating.
+    config_.enable_perception_export = false;
+    return;
+  }
   config_.enable_perception_export =
     config_.enable_perception_export && static_cast<bool>(scene_snapshot_provider_);
   if (config_.enable_perception_export &&
@@ -2247,6 +2275,27 @@ void GridGlobalPlanner::CreateRosInterfaces()
         config_.static_obstacle_cloud_topic, latched_qos,
         std::bind(
           &GridGlobalPlanner::OnStaticGlobalCloud, this,
+          std::placeholders::_1));
+    }
+  }
+  if (config_.online_exploration.enabled) {
+    rclcpp::QoS online_qos(rclcpp::KeepLast(1));
+    online_qos.reliable();
+    online_ground_subscription_ = create_subscription<PointCloud2>(
+      config_.ground_cloud_topic, online_qos,
+      std::bind(
+        &GridGlobalPlanner::OnOnlineGroundCloud, this,
+        std::placeholders::_1));
+    online_obstacle_subscription_ = create_subscription<PointCloud2>(
+      config_.static_obstacle_cloud_topic, online_qos,
+      std::bind(
+        &GridGlobalPlanner::OnOnlineObstacleCloud, this,
+        std::placeholders::_1));
+    if (!config_.online_exploration.export_trigger_topic.empty()) {
+      export_grid_map_subscription_ = create_subscription<std_msgs::msg::String>(
+        config_.online_exploration.export_trigger_topic, rclcpp::QoS(10).reliable(),
+        std::bind(
+          &GridGlobalPlanner::OnExportGridMapRequest, this,
           std::placeholders::_1));
     }
   }
@@ -2833,6 +2882,241 @@ void GridGlobalPlanner::StaticMapLoop()
   }
 }
 
+void GridGlobalPlanner::OnOnlineGroundCloud(
+  const PointCloud2::ConstSharedPtr message)
+{
+  QueueOnlineExplorationCloud(false, message);
+}
+
+void GridGlobalPlanner::OnOnlineObstacleCloud(
+  const PointCloud2::ConstSharedPtr message)
+{
+  QueueOnlineExplorationCloud(true, message);
+}
+
+void GridGlobalPlanner::QueueOnlineExplorationCloud(
+  bool obstacle_cloud, const PointCloud2::ConstSharedPtr & message)
+{
+  if (!message || shutting_down_.load(std::memory_order_relaxed)) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(online_input_mutex_);
+    if (obstacle_cloud) {
+      online_obstacle_message_ = message;
+      online_obstacle_updated_ = true;
+    } else {
+      online_ground_message_ = message;
+      online_ground_updated_ = true;
+    }
+  }
+  online_input_condition_.notify_one();
+}
+
+void GridGlobalPlanner::OnlineExplorationLoop()
+{
+  const auto min_period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+    std::chrono::duration<double>(config_.online_exploration.min_rebuild_period_sec));
+  auto last_build = std::chrono::steady_clock::time_point::min();
+
+  PointCloud2::ConstSharedPtr latest_ground_msg;
+  PointCloud2::ConstSharedPtr latest_obstacle_msg;
+
+  while (!shutting_down_.load(std::memory_order_relaxed)) {
+    {
+      std::unique_lock<std::mutex> lock(online_input_mutex_);
+      online_input_condition_.wait(
+        lock, [this]() {
+          return shutting_down_.load(std::memory_order_relaxed) ||
+                 online_ground_updated_ || online_obstacle_updated_;
+        });
+      if (shutting_down_.load(std::memory_order_relaxed)) {
+        break;
+      }
+      if (online_ground_updated_) {
+        latest_ground_msg = online_ground_message_;
+        online_ground_updated_ = false;
+      }
+      if (online_obstacle_updated_) {
+        latest_obstacle_msg = online_obstacle_message_;
+        online_obstacle_updated_ = false;
+      }
+    }
+
+    if (!latest_ground_msg) {
+      continue;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (last_build != std::chrono::steady_clock::time_point::min()) {
+      const auto elapsed = now - last_build;
+      if (elapsed < min_period) {
+        std::unique_lock<std::mutex> lock(online_input_mutex_);
+        online_input_condition_.wait_for(
+          lock, min_period - elapsed, [this]() {
+            return shutting_down_.load(std::memory_order_relaxed);
+          });
+        if (shutting_down_.load(std::memory_order_relaxed)) {
+          break;
+        }
+        if (online_ground_updated_) {
+          latest_ground_msg = online_ground_message_;
+          online_ground_updated_ = false;
+        }
+        if (online_obstacle_updated_) {
+          latest_obstacle_msg = online_obstacle_message_;
+          online_obstacle_updated_ = false;
+        }
+      }
+    }
+
+    try {
+      std::vector<Point3> ground_points;
+      std::string detail;
+      if (!TransformCloudToMap(*latest_ground_msg, 0, &ground_points, &detail) ||
+        ground_points.empty())
+      {
+        continue;
+      }
+
+      std::vector<Point3> obstacle_points;
+      if (latest_obstacle_msg && latest_obstacle_msg->width > 0) {
+        std::string obs_detail;
+        static_cast<void>(TransformCloudToMap(
+          *latest_obstacle_msg, 0, &obstacle_points, &obs_detail));
+      }
+
+      OfflineStaticMapResult result = BuildOfflineStaticMap(
+        ground_points, obstacle_points, config_.offline.map,
+        config_.global_frame);
+      last_build = std::chrono::steady_clock::now();
+
+      if (!result.ok() || !result.snapshot) {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 3000,
+          "online exploration map build skipped: status=%s detail=%s ground=%zu",
+          OfflineStaticMapStatusToString(result.status),
+          result.detail.c_str(), ground_points.size());
+        continue;
+      }
+
+      if (config_.search.use_coarse_guidance && result.snapshot->fine_terrain()) {
+        std::shared_ptr<const CoarseTerrainMap> coarse =
+          OverlayCoarseTerrain(
+          nullptr, result.snapshot->fine_terrain(), {}, config_.coarse);
+        if (coarse != nullptr && coarse->IsUsable()) {
+          result.snapshot = MapSnapshot::CreateWithPinnedField(
+            result.snapshot->fine_terrain(), std::move(coarse),
+            result.snapshot->static_obstacles(),
+            result.snapshot->dynamic_obstacles(),
+            result.snapshot->obstacle_version(),
+            result.snapshot->distance_field());
+        }
+      }
+
+      if (map_worker_) {
+        const MapUpdateResult replace_res = map_worker_->ReplaceSnapshot(result.snapshot);
+        if (replace_res.status == MapUpdateStatus::kAccepted ||
+          replace_res.status == MapUpdateStatus::kQueueFullCoalesced)
+        {
+          static_map_ready_.store(true, std::memory_order_relaxed);
+        } else {
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 3000,
+            "online exploration snapshot replacement rejected: status=%s detail=%s",
+            MapUpdateStatusToString(replace_res.status),
+            replace_res.detail.c_str());
+        }
+      }
+    } catch (const std::exception & exception) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 3000,
+        "online exploration build exception: %s", exception.what());
+    } catch (...) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 3000,
+        "online exploration build unknown exception");
+    }
+  }
+}
+
+void GridGlobalPlanner::OnExportGridMapRequest(
+  const std_msgs::msg::String::ConstSharedPtr message)
+{
+  std::string path = config_.online_exploration.export_cache_file;
+  if (message && !message->data.empty()) {
+    path = message->data;
+  }
+  std::string detail;
+  if (ExportLatestGridMap(path, &detail)) {
+    RCLCPP_INFO(get_logger(), "exported online multilayer GridMap: %s", path.c_str());
+    PublishDiagnostics(0, 0, "online_export", "ok", path, 0.0, nullptr);
+  } else {
+    RCLCPP_WARN(
+      get_logger(), "failed to export online multilayer GridMap (%s): %s",
+      path.c_str(), detail.c_str());
+    PublishDiagnostics(0, 0, "online_export", "failed", detail, 0.0, nullptr);
+  }
+}
+
+bool GridGlobalPlanner::ExportLatestGridMap(
+  const std::string & output_path, std::string * detail)
+{
+  if (output_path.empty()) {
+    if (detail) {
+      *detail = "export path is empty";
+    }
+    return false;
+  }
+  if (!snapshot_store_) {
+    if (detail) {
+      *detail = "snapshot store is not initialized";
+    }
+    return false;
+  }
+  const std::shared_ptr<const MapSnapshot> latest = snapshot_store_->AcquireLatest();
+  if (!latest || !latest->IsReady()) {
+    if (detail) {
+      *detail = "no ready map snapshot to export";
+    }
+    return false;
+  }
+
+  // Online-exported multilayer maps write config_hash = 0 so offline navigation
+  // loads the exported GridMap.bin directly instead of overwriting it due to
+  // exploration-vs-navigation offline YAML hash differences.
+  const std::uint64_t cache_config_hash = 0ULL;
+  std::string save_err;
+  if (!SaveOfflineGridMap(output_path, *latest, cache_config_hash, &save_err)) {
+    if (detail) {
+      *detail = save_err;
+    }
+    return false;
+  }
+
+  // Also export the companion WebControl 3D terrain mesh alongside GridMap.bin
+  // so selecting the saved map immediately renders its terrain grid in the UI.
+  try {
+    const std::filesystem::path mesh_path =
+      std::filesystem::path(output_path).parent_path() / "GridMapMesh.wcb1";
+    std::string mesh_err;
+    if (!SaveTerrainWcb1Mesh(
+        mesh_path.string(), *latest,
+        config_.graph.boundary_penalty_distance_m,
+        config_.graph.boundary_penalty_weight,
+        &mesh_err))
+    {
+      RCLCPP_WARN(
+        get_logger(), "exported GridMap.bin but failed to write %s: %s",
+        mesh_path.c_str(), mesh_err.c_str());
+    }
+  } catch (const std::exception & ex) {
+    RCLCPP_WARN(
+      get_logger(), "exported GridMap.bin but companion mesh export failed: %s", ex.what());
+  }
+  return true;
+}
+
 void GridGlobalPlanner::StartThreads()
 {
   planning_thread_ = std::thread(&GridGlobalPlanner::PlanningLoop, this);
@@ -2841,6 +3125,10 @@ void GridGlobalPlanner::StartThreads()
     // The one-shot static-map validation/build runs off the executor so the
     // first heavy reconstruction cannot block the action service.
     static_map_thread_ = std::thread(&GridGlobalPlanner::StaticMapLoop, this);
+  }
+  if (config_.online_exploration.enabled) {
+    online_exploration_thread_ =
+      std::thread(&GridGlobalPlanner::OnlineExplorationLoop, this);
   }
 }
 
@@ -2883,6 +3171,13 @@ void GridGlobalPlanner::StopThreads()
   static_input_condition_.notify_all();
   if (static_map_thread_.joinable()) {
     static_map_thread_.join();
+  }
+  {
+    std::lock_guard<std::mutex> lock(online_input_mutex_);
+  }
+  online_input_condition_.notify_all();
+  if (online_exploration_thread_.joinable()) {
+    online_exploration_thread_.join();
   }
   if (planning_thread_.joinable()) {
     planning_thread_.join();
@@ -5857,7 +6152,8 @@ void GridGlobalPlanner::PublishTerrain(const MapSnapshot & snapshot)
   options.max_cells = config_.max_visualization_points;
   options.max_measurement_render_patches =
     config_.max_measurement_visualization_patches;
-  options.static_map_only = config_.offline.enabled;
+  options.static_map_only =
+    config_.offline.enabled || config_.online_exploration.enabled;
   // Use the exact same startup parameters and immutable boundary cache as the
   // offline evaluator; this display is a per-cell risk hint, not feasibility.
   options.boundary_penalty_distance_m =

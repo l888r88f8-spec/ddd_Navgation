@@ -111,7 +111,8 @@ namespace grid_global_planner
     double max_step_height_m,
     double max_slope_rad,
     std::vector < ContinuousSurfaceCell > * cells,
-    ContinuousGroundSurfaceMetrics * metrics);
+    ContinuousGroundSurfaceMetrics * metrics,
+    double min_layer_separation_m = 0.0);
 
 // Shared reconstructed surface query. When shared corner elevations exist, the
 // surface uses the same two triangles as the renderer; otherwise this is the legacy

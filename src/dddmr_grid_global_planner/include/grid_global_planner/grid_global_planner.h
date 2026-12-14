@@ -165,6 +165,19 @@ private:
       OfflineStaticMapOptions map;
     } offline;
 
+    // Continuous online multilayer exploration input. When enabled, the node
+    // consumes evolving map-frame ground & static-obstacle clouds (e.g. from
+    // multilayer_exploration's Submap+Surfel manager), rebuilds the immutable
+    // multilayer MapSnapshot on a dedicated worker thread, replaces it via
+    // MapUpdateWorker::ReplaceSnapshot, and can export GridMap.bin on demand.
+    struct OnlineExplorationConfig
+    {
+      bool enabled{false};
+      double min_rebuild_period_sec{0.5};
+      std::string export_cache_file;
+      std::string export_trigger_topic{"~/export_grid_map"};
+    } online_exploration;
+
     std::size_t max_samples{2'000'000};
 
     std::string global_frame{"map"};
@@ -381,6 +394,13 @@ private:
   void QueueStaticCloud(
     bool global_cloud, const PointCloud2::ConstSharedPtr & message);
   void StaticMapLoop();
+  void OnOnlineGroundCloud(const PointCloud2::ConstSharedPtr message);
+  void OnOnlineObstacleCloud(const PointCloud2::ConstSharedPtr message);
+  void QueueOnlineExplorationCloud(
+    bool obstacle_cloud, const PointCloud2::ConstSharedPtr & message);
+  void OnlineExplorationLoop();
+  void OnExportGridMapRequest(const std_msgs::msg::String::ConstSharedPtr message);
+  bool ExportLatestGridMap(const std::string & output_path, std::string * detail);
   void OnGroundCloud(const PointCloud2::ConstSharedPtr message);
   void OnStaticObstacleCloud(const PointCloud2::ConstSharedPtr message);
   void OnDynamicObstacleCloud(const PointCloud2::ConstSharedPtr message);
@@ -563,6 +583,9 @@ private:
   rclcpp_action::Server<GetPlan>::SharedPtr action_server_;
   rclcpp::Subscription<PointCloud2>::SharedPtr static_ground_subscription_;
   rclcpp::Subscription<PointCloud2>::SharedPtr static_global_subscription_;
+  rclcpp::Subscription<PointCloud2>::SharedPtr online_ground_subscription_;
+  rclcpp::Subscription<PointCloud2>::SharedPtr online_obstacle_subscription_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr export_grid_map_subscription_;
   rclcpp::Subscription<PointCloud2>::SharedPtr ground_subscription_;
   rclcpp::Subscription<PointCloud2>::SharedPtr static_subscription_;
   rclcpp::Subscription<PointCloud2>::SharedPtr dynamic_subscription_;
@@ -629,6 +652,7 @@ private:
   std::thread planning_thread_;
   std::thread ingest_thread_;
   std::thread static_map_thread_;
+  std::thread online_exploration_thread_;
 
   mutable std::mutex job_mutex_;
   std::condition_variable job_condition_;
@@ -668,6 +692,13 @@ private:
   PointCloud2::ConstSharedPtr static_global_message_;
   bool static_ground_pending_{false};
   bool static_global_pending_{false};
+  // Continuous online exploration cloud buffers (latest-wins).
+  mutable std::mutex online_input_mutex_;
+  std::condition_variable online_input_condition_;
+  PointCloud2::ConstSharedPtr online_ground_message_;
+  PointCloud2::ConstSharedPtr online_obstacle_message_;
+  bool online_ground_updated_{false};
+  bool online_obstacle_updated_{false};
   std::atomic<bool> static_map_ready_{false};
   // Set when a prebuilt offline snapshot is queued for worker adoption. The
   // store handoff callback consumes it only after SnapshotStore::TryPublish

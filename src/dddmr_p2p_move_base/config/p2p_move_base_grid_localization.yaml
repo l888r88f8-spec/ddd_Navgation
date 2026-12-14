@@ -72,7 +72,7 @@ grid_global_planner:
       obstacle_penalty_distance_m: 1.0
       obstacle_penalty_weight: 0.8
       boundary_penalty_distance_m: 1.0                                             # 同层实测支撑边界软惩罚影响距离（m）；0 显式关闭，负值/非有限值启动失败。
-      boundary_penalty_weight: 15.0                                                # 同层实测边界软代价权重（无量纲）；加大权重避免沿无护栏坡道侧沿贴边走。
+      boundary_penalty_weight: 4.0                                                 # 同层实测边界软代价权重（无量纲）；兼顾防贴边与窄通道通行。
 
     hybrid_a_star:
       enable_graph_guided_fast_path: true                                        # Graph A* 引导的快速规划试验开关。

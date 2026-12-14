@@ -498,10 +498,17 @@ private:
         "", ""};
     }
     if (target == "exploration") {
+      const std::string mode = req->planner.empty() ? "multilayer" : req->planner;
+      if (mode == "tare") {
+        return {
+          {"tare_exploration", "tare_exploration.launch.py", "robot:=" + robot_,
+           "cooperative:=true", "use_rviz:=false", use_sim},
+          "", "tare"};
+      }
       return {
-        {"tare_exploration", "tare_exploration.launch.py", "robot:=" + robot_,
+        {"multilayer_exploration", "multilayer_exploration.launch.py", "robot:=" + robot_,
          "cooperative:=true", "use_rviz:=false", use_sim},
-        "", ""};
+        "", "multilayer"};
     }
     auto it = drivers_.find(target);
     if (it == drivers_.end()) {

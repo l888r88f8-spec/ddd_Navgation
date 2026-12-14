@@ -1,0 +1,102 @@
+multilayer_explorer:
+  ros__parameters:
+    mapping_backend: "voxel"
+    global_frame: "map"
+    lidar_topic: "/pgo/current_lidar"
+    odom_topic: "/pgo/base_odom"
+    map_path_topic: "/pgo/map_path"
+    ground_cloud_topic: "/multilayer_exploration/ground_cloud"
+    obstacle_cloud_topic: "/multilayer_exploration/obstacle_cloud"
+    frontier_cloud_topic: "/uncovered_frontier_cloud"
+    way_point_topic: "/way_point"
+    exploration_finish_topic: "/exploration_finish"
+    export_grid_map_topic: "/grid_global_planner/export_grid_map"
+    export_grid_map_path: ""
+    p2p_action_name: "/p2p_move_base"
+
+    plan_rate_hz: 1.0
+    goal_reached_radius_m: 0.80
+    visited_goal_ttl_sec: 600.0
+    min_goal_hold_sec: 3.0
+    goal_timeout_sec: 60.0
+    goal_stall_sec: 10.0
+    goal_stall_min_progress_m: 0.25
+    finish_consecutive_empty_cycles: 5
+    auto_export_on_finish: true
+
+    polar:
+      num_sectors: 180
+      bin_size: 0.10
+      min_range: 0.35
+      max_range: 15.0
+      max_ground_range_m: 10.0
+      base_contact_height: 0.1525
+      max_ground_slope_deg: 8.0
+      ground_slope_slack: 0.05
+      max_step_height: 0.10
+      max_gap_z_jump_m: 0.20
+      max_ground_run_thickness: 0.20
+      ground_seed_radius: 2.0
+      ground_seed_z_tol: 0.10
+      obstacle_min_height: 0.08
+      obstacle_max_height: 0.85
+      drop_obstacle_depth: 0.25
+      include_drop_off_in_obstacles: true
+
+    submap:
+      cell_resolution: 0.20
+      submap_cell_resolution: 0.14
+      layer_gap_threshold: 1.0
+      max_ground_fusion_dz_m: 0.08
+      min_obstacle_observations: 2
+      submap_max_distance_m: 1.5
+      submap_max_keyframes: 3
+      max_points_per_surfel: 64
+      loop_translation_threshold_m: 0.02
+      loop_rotation_threshold_rad: 0.003
+
+    voxel:
+      voxel_size_m: 0.12
+      max_mapping_range_m: 10.0
+      max_height_above_base_m: 2.0
+      max_depth_below_base_m: 2.0
+      max_ground_thickness_m: 0.10
+      vertical_segment_gap_m: 0.22
+      headroom_clearance_m: 1.0
+      min_deck_separation_m: 0.40
+      enable_raycast_clearing: true
+      raycast_endpoint_margin_m: 0.35
+      min_ground_hit_scans: 1
+      min_obstacle_hit_scans: 2
+      chassis_footprint_radius_m: 0.45
+      blind_spot_fill_radius_m: 1.85
+      blind_spot_obstacle_margin_m: 0.50
+
+    grid:
+      neighborhood_radius_m: 0.35
+      max_sampling_gap_m: 0.30
+      layer_gap_threshold_m: 0.35
+      ground_duplicate_tolerance_m: 0.07
+      max_step_height_m: 0.12
+      max_plane_rms_m: 0.08
+      min_neighborhood_points: 4
+      obstacle_association_radius_m: 0.25
+
+    frontier:
+      min_obstacle_clearance_m: 0.55
+      wall_adjacency_clearance_m: 0.40
+      same_layer_dz_m: 0.45
+      cluster_radius_m: 0.65
+      min_cluster_cells: 8
+      fallback_min_cluster_cells: 4
+      max_cluster_span_m: 6.0
+      local_horizon_m: 12.0
+      max_tsp_clusters: 18
+      min_goal_distance_m: 0.60
+      stand_off_distance_m: 0.60
+      gain_weight: 2.0
+      distance_weight: 0.20
+      heading_weight: 0.50
+      layer_switch_penalty: 2.0
+      blacklist_radius_m: 1.8
+      blacklist_ttl_sec: 180.0

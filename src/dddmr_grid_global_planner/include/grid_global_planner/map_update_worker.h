@@ -43,6 +43,10 @@ enum class MapUpdateRequestKind : std::uint8_t
   // dynamic layers become the base overlay evidence, and later dynamic source
   // updates are applied incrementally against the adopted distance field.
   kSnapshotAdoption,
+  // Replaces the worker baseline repeatedly during online exploration. Newer
+  // pending replacements coalesce older ones, obstacle versions stay strictly
+  // monotonic, and active dynamic sources are reassociated to the new terrain.
+  kSnapshotReplacement,
   kSourceObservation,
   kSourceRemoval,
   kExpireSources,
@@ -214,6 +218,11 @@ public:
   // Publication follows the normal store handoff, so published_version() advances
   // only after SnapshotStore::TryPublish accepts the snapshot.
   MapUpdateResult AdoptSnapshot(std::shared_ptr<const MapSnapshot> snapshot);
+
+  // Enqueues a repeatable prebuilt snapshot replacement for online exploration.
+  // Unlike one-shot AdoptSnapshot, newer replacements coalesce pending ones,
+  // advance obstacle_version monotonically, and reassociate live dynamic sources.
+  MapUpdateResult ReplaceSnapshot(std::shared_ptr<const MapSnapshot> snapshot);
 
   // Enqueues a frozen source observation. Duplicate and older sequences are
   // rejected synchronously and deterministically. A newer complete replacement

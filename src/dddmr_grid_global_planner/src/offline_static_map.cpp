@@ -1741,7 +1741,8 @@ OfflineStaticMapResult BuildOfflineStaticMapImpl(
     if (!BuildContinuousGroundSurface(
         finite_ground, options.continuous_ground, options.resolution,
         options.origin_x, options.origin_y, options.max_step_height_m,
-        options.max_slope_rad, &continuous_cells, &continuous_metrics))
+        options.max_slope_rad, &continuous_cells, &continuous_metrics,
+        options.layer_gap_threshold_m))
     {
       return finish(
         OfflineStaticMapStatus::kBuildFailed,

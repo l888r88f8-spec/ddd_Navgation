@@ -322,7 +322,7 @@ bool BuildContinuousGroundSurface(
   const std::vector<Point3> & points, const ContinuousGroundSurfaceOptions & options,
   double resolution, double origin_x, double origin_y, double max_step_height_m,
   double max_slope_rad, std::vector<ContinuousSurfaceCell> * cells,
-  ContinuousGroundSurfaceMetrics * metrics)
+  ContinuousGroundSurfaceMetrics * metrics, double min_layer_separation_m)
 {
   if (cells == nullptr || metrics == nullptr) {return false;}
   cells->clear(); *metrics = ContinuousGroundSurfaceMetrics{};
@@ -579,7 +579,7 @@ bool BuildContinuousGroundSurface(
         }
       }
     }
-    if (cell_layers.size() > options.max_layers_per_cell) {
+    if (cell_layers.size() > 1U) {
       std::sort(
         cell_layers.begin(), cell_layers.end(),
         [](const ContinuousSurfaceCell & a, const ContinuousSurfaceCell & b) {
@@ -590,9 +590,38 @@ bool BuildContinuousGroundSurface(
           if (a.inlier_indices.size() != b.inlier_indices.size()) {
             return a.inlier_indices.size() > b.inlier_indices.size();
           }
+          if (std::abs(a.plane.rms_residual - b.plane.rms_residual) > 1.0e-6) {
+            return a.plane.rms_residual < b.plane.rms_residual;
+          }
           return a.center.z < b.center.z;
         });
-      cell_layers.resize(options.max_layers_per_cell);
+      // Enforce physical vertical layer separation within the same (x, y) cell
+      // so step/drift seams never emit duplicate ghost layers closer than
+      // min_layer_separation_m (typically layer_gap_threshold_m).
+      if (std::isfinite(min_layer_separation_m) && min_layer_separation_m > kEpsilon) {
+        std::vector<ContinuousSurfaceCell> deduped;
+        deduped.reserve(std::min(cell_layers.size(), options.max_layers_per_cell));
+        for (auto & candidate : cell_layers) {
+          bool overlaps_existing = false;
+          for (const auto & kept : deduped) {
+            if (std::abs(candidate.center.z - kept.center.z) <
+              min_layer_separation_m - kEpsilon)
+            {
+              overlaps_existing = true;
+              break;
+            }
+          }
+          if (!overlaps_existing) {
+            deduped.push_back(std::move(candidate));
+            if (deduped.size() >= options.max_layers_per_cell) {
+              break;
+            }
+          }
+        }
+        cell_layers = std::move(deduped);
+      } else if (cell_layers.size() > options.max_layers_per_cell) {
+        cell_layers.resize(options.max_layers_per_cell);
+      }
     }
     for (auto & layer_cell : cell_layers) {
       const bool inferred = layer_cell.inferred;

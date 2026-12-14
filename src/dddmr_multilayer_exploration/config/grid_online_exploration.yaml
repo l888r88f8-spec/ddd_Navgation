@@ -1,0 +1,118 @@
+grid_global_planner:
+  ros__parameters:
+    enable_detail_log: false
+    raw_route_backend: graph_a_star
+
+    ros:
+      global_frame: "map"
+      robot_base_frame: "diff_drive/mapping_base_link"
+      ground_cloud_topic: "/multilayer_exploration/ground_cloud"
+      static_obstacle_cloud_topic: "/multilayer_exploration/obstacle_cloud"
+      enable_perception_export: false
+      enable_raw_cloud_fallback: false
+      enable_source_observation: false
+
+    online_exploration:
+      enabled: true
+      min_rebuild_period_sec: 0.2
+      export_cache_file: ""
+      export_trigger_topic: "~/export_grid_map"
+
+    offline:
+      enabled: false
+      global_cloud_mode: false
+      use_global_as_static_obstacles: true
+      resolution_m: 0.20
+      neighborhood_radius_m: 0.35
+      max_sampling_gap_m: 0.30
+      max_plane_rms_m: 0.08
+      max_step_height_m: 0.10
+      max_slope_rad: 0.21
+      max_normal_angle_rad: 0.35
+      layer_gap_threshold_m: 0.35
+      min_neighborhood_points: 4
+      ground_duplicate_tolerance_m: 0.07
+      obstacle_blocking_height_m: 0.85
+      obstacle_association_radius_m: 0.25
+      min_static_obstacle_points_per_node: 1
+      min_static_obstacle_z_span_m: 0.0
+      continuous_ground:
+        enabled: true
+        regional_radius_m: 0.55
+        max_gap_fill_m: 0.75
+        max_plane_rms_m: 0.12
+        max_inlier_residual_m: 0.15
+        min_region_points: 5
+
+    graph_a_star:
+      max_samples: 2000000
+      slope_penalty_weight: 0.0
+      roughness_penalty_weight: 8.0
+      obstacle_penalty_distance_m: 1.0
+      obstacle_penalty_weight: 0.8
+      boundary_penalty_distance_m: 1.0
+      boundary_penalty_weight: 4.0
+
+    hybrid_a_star:
+      enable_graph_guided_fast_path: true
+      max_coarse_routes: 2
+      primitive_length_m: 1.0
+      steer_samples: 5
+      allow_reverse: true
+      max_wheel_sample_spacing_m: 0.10
+      max_yaw_sample_step_rad: 0.1
+      goal_position_tolerance_m: 0.4
+      goal_heading_tolerance_rad: 0.78
+      goal_connection_max_length_m: 3.0
+      goal_connection_samples: 12
+      reverse_penalty_weight: 0.6
+      steering_penalty_weight: 0.1
+      terrain_cost_weight: 1.0
+      heading_bin_rad: 0.2617993877991494
+      corridor_initial_margin_m: 1.6
+      corridor_margin_step_m: 0.2
+      corridor_max_enlargements: 3
+      corridor_max_corridor_cells: 2000000
+
+    planning:
+      max_planning_time_sec: 8.0
+      max_latest_validation_time_sec: 2.0
+
+    obstacles:
+      truncation_distance_m: 2.0
+      reject_unknown: false
+      reject_prohibited: true
+
+    vehicle:
+      wheelbase_m: 0.55
+      track_width_m: 0.52
+      front_track_width_m: 0.52
+      rear_track_width_m: 0.52
+      base_contact_height_m: 0.1525
+      max_steer_central_rad: 0.3270520925102273
+      max_steer_inner_rad: 0.3839724354387525
+      wheel_radius_m: 0.1375
+      tire_width_m: 0.08912
+      suspension_travel_m: 0.0
+      tire_compliance_m: 0.0
+      vehicle_capability_configured: true
+
+    wheel_support:
+      evaluation_model: offline_kinematic_static_map
+      offline_check_ground_support: false
+      offline_planar_collision_radius_m: 0.465
+      offline_body_sample_spacing_m: 0.1
+      obstacle_penalty_distance_m: 0.8
+      obstacle_penalty_weight: 3.0
+      boundary_penalty_distance_m: 0.8
+      boundary_penalty_weight: 3.0
+
+    validation:
+      max_wheel_sample_spacing_m: 0.10
+      max_samples: 100000
+
+    diagnostics:
+      max_visualization_points: 0
+      publish_terrain_debug: true
+      publish_terrain_cost_debug: true
+      publish_search_corridor_debug: false
