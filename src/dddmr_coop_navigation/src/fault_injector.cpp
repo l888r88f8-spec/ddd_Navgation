@@ -321,7 +321,7 @@ private:
     }
   }
 
-  double nowSec() const
+  double nowSec()
   {
     const auto ros_ns = get_clock()->now().nanoseconds();
     if (ros_ns > 0) {
