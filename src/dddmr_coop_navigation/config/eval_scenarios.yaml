@@ -1,0 +1,103 @@
+# Multi-scenario evaluation suite for cooperative navigation (coop_eval_arena).
+# Run with:
+#   ros2 run dddmr_coop_navigation coop_eval_batch.py run \
+#     --config $(ros2 pkg prefix dddmr_coop_navigation)/share/dddmr_coop_navigation/config/eval_scenarios.yaml \
+#     --output-dir ~/eval_results/suite_01
+
+defaults:
+  robots: "diff_drive,ackermann"
+  gt_topic_template: "/{robot}/ground_truth/odom"
+  use_sim_time: true
+  repeats: 3
+  duration_sec: 120.0
+  stop_on_mission_done: true
+  cooldown_sec: 3.0
+  base_seed: 42
+  # Optional shared waypoints (uncomment/customize for arena coordinates, or pass --no-dispatch-mission)
+  tasks: []
+
+scenarios:
+  - name: baseline_healthy
+    description: "Normal dual-robot operation without injected faults."
+    fault_injectors:
+      diff_drive:
+        active: false
+        fault_mode: "none"
+        comms_degrade_enabled: false
+      ackermann:
+        active: false
+        fault_mode: "none"
+        comms_degrade_enabled: false
+
+  - name: fault_lidar_drop_diff
+    description: "Complete LiDAR dropout on diff_drive 15s after start."
+    fault_injectors:
+      diff_drive:
+        active: false
+        fault_mode: "lidar_drop"
+        trigger_after_sec: 15.0
+        duration_sec: -1.0
+        lidar_drop_rate: 1.0
+
+  - name: fault_lidar_noise_diff
+    description: "Heavy Gaussian noise + outliers on diff_drive LiDAR."
+    fault_injectors:
+      diff_drive:
+        active: false
+        fault_mode: "lidar_noise"
+        trigger_after_sec: 15.0
+        duration_sec: -1.0
+        lidar_noise_stddev_m: 0.40
+        lidar_outlier_ratio: 0.08
+        lidar_outlier_range_m: 6.0
+
+  - name: fault_gradual_drift_ackermann
+    description: "Silent gradual localization drift on ackermann."
+    fault_injectors:
+      ackermann:
+        active: false
+        fault_mode: "gradual_drift"
+        trigger_after_sec: 15.0
+        duration_sec: -1.0
+        drift_rate_x_mps: 0.08
+        drift_rate_y_mps: 0.04
+        drift_rate_yaw_rps: 0.03
+        drift_max_xy_m: 3.0
+        drift_max_yaw_rad: 0.8
+
+  - name: low_cost_follower_mask
+    description: "Radar-less low-cost follower (diff_drive LiDAR masked from t=0)."
+    fault_injectors:
+      diff_drive:
+        active: true
+        fault_mode: "low_cost_mask"
+        low_cost_full_mask: true
+        low_cost_publish_empty: false
+
+  - name: weak_network_degraded
+    description: "Weak cross-robot network (30% packet loss, burst drops, 200ms ± 60ms latency)."
+    fault_injectors:
+      diff_drive:
+        active: true
+        fault_mode: "weak_network"
+        comms_degrade_enabled: true
+        comms_drop_rate: 0.30
+        comms_burst_loss_prob: 0.03
+        comms_burst_duration_sec: 1.0
+        comms_latency_ms: 200.0
+        comms_jitter_ms: 60.0
+
+  - name: combined_lidar_drop_and_weak_net
+    description: "Stress test: diff_drive LiDAR dropout + weak cross-robot link."
+    fault_injectors:
+      diff_drive:
+        active: false
+        fault_mode: "lidar_drop"
+        comms_degrade_enabled: true
+        trigger_after_sec: 15.0
+        lidar_drop_rate: 1.0
+        comms_drop_rate: 0.35
+        comms_burst_loss_prob: 0.04
+        comms_burst_duration_sec: 1.2
+        comms_latency_ms: 250.0
+        comms_jitter_ms: 80.0

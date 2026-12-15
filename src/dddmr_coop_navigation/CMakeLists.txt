@@ -66,12 +66,30 @@ ament_target_dependencies(process_agent
 )
 target_link_libraries(process_agent nlohmann_json::nlohmann_json pthread)
 
+add_executable(fault_injector src/fault_injector.cpp)
+ament_target_dependencies(fault_injector
+  nav_msgs
+  rcl_interfaces
+  rclcpp
+  sensor_msgs
+  std_msgs
+  std_srvs
+)
+target_link_libraries(fault_injector nlohmann_json::nlohmann_json)
+
 install(TARGETS
   motion_guard
   peer_obstacle_bridge
   coop_mission_coordinator
   process_agent
+  fault_injector
   RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+
+install(PROGRAMS
+  scripts/coop_eval_recorder.py
+  scripts/coop_eval_batch.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})

@@ -55,7 +55,10 @@ def resolve_vehicle_launch(context):
         config_path = candidate if candidate.is_file() else (share_dir / "config" / "vehicle.yaml")
 
     clock = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
-    return [
+    enable_fault = (
+        context.launch_configurations.get("enable_fault_injector", "false").lower() == "true"
+    )
+    nodes = [
         Node(
             package="dddmr_coop_navigation",
             executable="motion_guard",
@@ -71,6 +74,18 @@ def resolve_vehicle_launch(context):
             output="screen",
         ),
     ]
+    if enable_fault:
+        nodes.append(
+            Node(
+                package="dddmr_coop_navigation",
+                executable="fault_injector",
+                name="fault_injector",
+                namespace=robot,
+                parameters=[{"robot": robot, "use_sim_time": clock}],
+                output="screen",
+            )
+        )
+    return nodes
 
 
 def generate_launch_description():
@@ -79,5 +94,6 @@ def generate_launch_description():
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("config", default_value=""),
         DeclareLaunchArgument("allow_robot_override", default_value="false", choices=["false", "true"]),
+        DeclareLaunchArgument("enable_fault_injector", default_value="false", choices=["false", "true"]),
         OpaqueFunction(function=resolve_vehicle_launch),
     ])

@@ -11,3 +11,8 @@
     lidar.package: hesai_ros_driver
     lidar.launch_file: start.py
     lidar.args: ["robot:=ackermann"]
+
+/**/motion_guard:
+  ros__parameters:
+    manual_max_speed: 1.5
+    manual_max_yaw_rate: 1.0

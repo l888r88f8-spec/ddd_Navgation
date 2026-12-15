@@ -2,3 +2,8 @@
   ros__parameters:
     map_root: "~/map"
     default_map: hesai_sim2
+
+/**/motion_guard:
+  ros__parameters:
+    manual_max_speed: 1.5
+    manual_max_yaw_rate: 1.0

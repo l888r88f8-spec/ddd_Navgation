@@ -42,8 +42,8 @@ public:
     {
       throw std::invalid_argument("invalid motion guard timing or stop threshold");
     }
-    manual_max_speed_ = declare_parameter<double>("manual_max_speed", 0.5);
-    manual_max_yaw_ = declare_parameter<double>("manual_max_yaw_rate", 0.8);
+    manual_max_speed_ = declare_parameter<double>("manual_max_speed", 1.5);
+    manual_max_yaw_ = declare_parameter<double>("manual_max_yaw_rate", 1.0);
     if (!positiveFinite(manual_max_speed_) || !positiveFinite(manual_max_yaw_)) {
       throw std::invalid_argument("invalid manual command limits");
     }
@@ -374,8 +374,8 @@ private:
   double command_timeout_{0.35};
   double odom_timeout_{0.5};
   double stop_speed_{0.035};
-  double manual_max_speed_{0.5};
-  double manual_max_yaw_{0.8};
+  double manual_max_speed_{1.5};
+  double manual_max_yaw_{1.0};
 
   std::uint64_t authority_{0};
   std::uint64_t lease_{0};
