@@ -2,7 +2,7 @@
 # 由 tare_exploration.launch.py 在 tare_exploration.yaml 基础上按 robot:=ackermann 合并加载。
 # 实测基线：base_contact_height = 0.296 m，雷达距地 0.680 m，车体包络 0.88 m × 0.64 m × 0.85 m（inscribed_radius = 0.52 m，R_min ≈ 1.62 m）。
 
-tare_planner_node:
+/**/tare_planner_node:
   ros__parameters:
     # 阿克曼需要更长前瞻以平滑转向与巡航
     kLookAheadDistance: 6.0
@@ -33,3 +33,11 @@ tare_planner_node:
     kMinAddPointNumSmall: 40
     kMinAddPointNumBig: 60
     kMinAddFrontierPointNum: 20
+
+/**/local_planner:
+  ros__parameters:
+    mppi:
+      wz_std: 0.20
+      ObstaclesCritic:
+        repulsion_weight: 1.8
+        inflation_radius: 1.8

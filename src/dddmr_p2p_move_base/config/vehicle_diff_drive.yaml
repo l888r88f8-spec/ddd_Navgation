@@ -1,0 +1,107 @@
+# DT01 Pro 差速车（diff_drive）标准 ROS 2 静态叠加参数文件
+# 离地间隙 45 mm，最大爬坡能力 8°，外接半径 0.46 m，支持零速原地转向。
+# 在基础导航/探索 YAML 之后叠加加载，原生适配单车根命名空间与双车 /diff_drive 命名空间。
+
+/**:
+  ros__parameters:
+    # 实测 diff_drive: raw lidar floor = -0.4600 m, TF base->lidar = +0.3075 m -> base_contact_height = 0.1525 m
+    # 底盘离地间隙 45 mm -> 底面 z = -0.1525 + 0.045 = -0.1075 m；顶面 +0.55 m（距地约 0.70 m）
+    cuboid:
+      flb: [0.39, 0.25, -0.1075]
+      frb: [0.39, -0.25, -0.1075]
+      flt: [0.39, 0.25, 0.55]
+      frt: [0.39, -0.25, 0.55]
+      blb: [-0.39, 0.25, -0.1075]
+      brb: [-0.39, -0.25, -0.1075]
+      blt: [-0.39, 0.25, 0.55]
+      brt: [-0.39, -0.25, 0.55]
+
+/**/perception_3d_global:
+  ros__parameters:
+    inscribed_radius: 0.46
+
+/**/grid_global_planner:
+  ros__parameters:
+    raw_route_backend: "graph_a_star"
+    vehicle:
+      base_contact_height_m: 0.1525
+    wheel_support:
+      offline_planar_collision_radius_m: 0.465
+
+/**/global_planner:
+  ros__parameters:
+    raw_route_backend: "graph_a_star"
+
+/**/local_planner:
+  ros__parameters:
+    xy_goal_tolerance: 0.15
+    mppi:
+      motion_model: "diff_drive"
+      gpu_local_grid:
+        base_contact_height: 0.1525
+        obstacle_min_height: 0.08
+      departure_lateral_offset: 0.35
+      prediction_horizon_sec: 3.0
+      vx_min: 0.0
+      vx_max: 1.5
+      wz_max: 1.5
+      wz_std: 0.45
+      az_max: 2.5
+      structured_candidate_count: 10
+      structured_min_vx: 0.40
+      temperature: 0.30
+      gamma: 0.008
+      critics:
+        - "ConstraintCritic"
+        - "ObstaclesCritic"
+        - "GoalCritic"
+        - "GoalAngleCritic"
+        - "PathAlignCritic"
+        - "PathFollowCritic"
+        - "PathAngleCritic"
+        - "PreferForwardCritic"
+      ConstraintCritic:
+        cost_weight: 4.0
+        cost_power: 1
+      ObstaclesCritic:
+        cost_power: 1
+        critical_weight: 20.0
+        repulsion_weight: 2.5
+        collision_cost: 100000.0
+        collision_margin_distance: 0.20
+        near_goal_distance: 0.5
+        inflation_radius: 2.0
+        trajectory_point_step: 4
+      GoalCritic:
+        cost_weight: 5.0
+        cost_power: 1
+        threshold_to_consider: 1.2
+      GoalAngleCritic:
+        cost_weight: 3.0
+        cost_power: 1
+        threshold_to_consider: 0.5
+        symmetric_yaw_tolerance: false
+      PathAlignCritic:
+        cost_weight: 14.0
+        cost_power: 1
+        threshold_to_consider: 0.4
+        max_path_occupancy_ratio: 0.03
+        offset_from_furthest: 2
+        trajectory_point_step: 2
+        use_path_orientations: true
+      PathFollowCritic:
+        cost_weight: 6.0
+        cost_power: 1
+        threshold_to_consider: 0.3
+        offset_from_furthest: 6
+      PathAngleCritic:
+        cost_weight: 12.0
+        cost_power: 1
+        threshold_to_consider: 0.4
+        max_angle_to_furthest: 0.785
+        offset_from_furthest: 6
+        mode: 3
+      PreferForwardCritic:
+        cost_weight: 5.0
+        cost_power: 1
+        threshold_to_consider: 0.5

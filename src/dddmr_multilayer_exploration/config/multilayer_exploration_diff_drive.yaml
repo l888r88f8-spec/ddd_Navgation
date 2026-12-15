@@ -1,6 +1,6 @@
 # DT01 Pro 差速车（diff_drive）多层探索覆盖参数：
 # 离地间隙 45 mm，最大爬坡能力 8°，外接半径 0.46 m，可原地转向
-multilayer_explorer:
+/**:
   ros__parameters:
     sensor_height_offset: 0.3075
     goal_reached_radius_m: 0.70
@@ -39,3 +39,29 @@ multilayer_explorer:
       wall_adjacency_clearance_m: 0.40
       stand_off_distance_m: 0.60
       heading_weight: 0.50
+
+/**/grid_global_planner:
+  ros__parameters:
+    raw_route_backend: "graph_a_star"
+    offline:
+      max_slope_rad: 0.145
+      max_normal_angle_rad: 0.16
+      max_step_height_m: 0.045
+      max_plane_rms_m: 0.055
+      obstacle_blocking_height_m: 0.80
+      layer_gap_threshold_m: 0.35
+      ground_duplicate_tolerance_m: 0.07
+      continuous_ground:
+        max_plane_rms_m: 0.065
+        max_inlier_residual_m: 0.08
+    vehicle:
+      base_contact_height_m: 0.1525
+    wheel_support:
+      offline_planar_collision_radius_m: 0.465
+
+/**/local_planner:
+  ros__parameters:
+    mppi:
+      ObstaclesCritic:
+        inflation_radius: 2.2
+        trajectory_point_step: 2

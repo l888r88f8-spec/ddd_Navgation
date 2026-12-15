@@ -15,7 +15,7 @@
     marking_height: 0.6                                                          # 共享标记障碍高度上限（m）
     expected_sensor_time: 0.8                                                    # 共享传感器时间容忍（s）
 
-    # 车体包络（碰撞检测；默认 DT01 Pro 差速车，离地间隙 45 mm；ackermann 由 mppi_vehicle_profiles.yaml 覆盖）
+    # 车体包络（碰撞检测；默认 DT01 Pro 差速车，离地间隙 45 mm；由 vehicle_<robot>.yaml 覆盖）
     cuboid: 
       flb: [0.39, 0.25, -0.175]                                                  # front-left-bottom
       frb: [0.39, -0.25, -0.175]                                                 # front-right-bottom
@@ -26,7 +26,7 @@
       blt: [-0.39, 0.25, 0.55]                                                   # back-left-top
       brt: [-0.39, -0.25, 0.55]                                                  # back-right-top
 
-p2p_move_base:
+/**/p2p_move_base:
   ros__parameters:
     orchestrator_frequency: 20.0                                                 # 控制调度频率（Hz），与局部控制同步
     route_request_patience: 90.0                                                 # 等待全局路径请求返回的最大时长（s）
@@ -51,19 +51,21 @@ p2p_move_base:
     recovery_action_name: ""                                                     # 恢复行为名，空字符串表示不显式指定
 
 # 全局规划：路径请求与后端选择
-global_plan_manager:
+/**/global_plan_manager:
   ros__parameters:
     route_action_name: "get_plan"                                                # 全局规划 action 名称
     route_request_frequency: -1.0                                                # 路径请求采用事件触发
     freeze_route_per_goal: false
 
 # 全局规划坐标系复用顶部公共配置
-grid_global_planner:
+/**/grid_global_planner:
   ros__parameters:
     enable_detail_log: false                                                      # 沿用原参数名；true 输出 INFO 日志，false 仅保留 WARN/ERROR。
     raw_route_backend: graph_a_star                                               # 栅格后端 graph_a_star（默认差速车） / hybrid_a_star（ackermann由profile切换）
     ros:
-      enable_perception_export: true                                             # 同进程感知快照导出；静态演示保持关闭。
+      enable_perception_export: false                                            # 方案 A：Grid 模式不再依赖 perception_3d_global / mapground
+      enable_raw_cloud_fallback: true                                            # 直接订阅顶部 preprocessed_cloud_topic (/local_grid/obstacle_cloud)
+      enable_dynamic_obstacle_cloud: true                                        # 离线 GridMap.bin 基线上直接叠加局部动态障碍点云
 
     graph_a_star:
       max_samples: 2000000                                                       # 单次搜索的采样预算。
@@ -171,56 +173,8 @@ grid_global_planner:
       publish_terrain_cost_debug: false                                            # 障碍代价着色与后台 2 Hz 重绘；false 保留基础地形和地图后台更新；修改后重启。
       publish_search_corridor_debug: false                                          # 搜索走廊 MarkerArray；仅在有订阅者时采集，发布到 /grid_global_planner/search_corridors。
 
-# 全局感知
-perception_3d_global:
-  ros__parameters:
-    enable_detail_log: false                                                     # 是否开启感知层详细日志
-    max_obstacle_distance: 9999.0                                                # 障碍最大采样距离（m）
-    inscribed_radius: 0.46                                                       # 小车最小外接圆半径（默认 diff_drive，ackermann 由 profile 覆盖）
-    inflation_descending_rate: 2.0                                               # 膨胀衰减率
-    inflation_radius: 0.9                                                        # 全局障碍膨胀半径（m）
-    sensors_collected_frequency: 10.0                                            # 传感器融合频率（Hz）
-    plugins: ["map", "lidar"]                                                    # 全局层插件列表，动态障碍参与重规划
-    dgraph_publish_frequency: 0.0                                                # 图结构发布频率（Hz）
-    export_perception_snapshot: true                                             # 导出不可变感知快照给同进程 grid 规划器。
-
-    map:
-      plugin: "perception_3d::StaticLayer"                                       # 静态地图层插件
-      is_local_planner: false                                                    # 该层用于全局规划
-      use_adaptive_connection: false                                             # 稀疏区域是否自适应增大连边半径
-      adaptive_connection_number: 20                                             # 自适应连边目标邻居数
-      radius_of_ground_connection: 1.5                                           # 固定连边半径（use_adaptive_connection=false 时生效）
-      intensity_search_radius: 1.0                                               # 强度搜索半径（过大易误判窄通道）
-      intensity_search_punish_weight: 0.3                                        # 孤立点惩罚权重
-      static_imposing_radius: 1.5                                                # 静态图施加权重半径（m）
-
-      support:
-        mapping_mode: false                                                      # 建图模式；开启后通常会关闭边缘检测
-        enable_edge_detection: false                                             # grid 模式不读取静态图边权，关闭以避免启动时长达 40s+ 的互斥锁阻塞
-        generate_static_graph: false                                             # 是否生成静态图缓存
-        merge_ground_layers: true                                                # 是否合并多层地面点
-        merge_ground_xy_resolution: 0.3                                          # 合并地面 XY 分辨率（m）
-        merge_ground_z_tolerance: 0.2                                            # 合并地面 Z 容差（m）
-
-    lidar:
-      plugin: "perception_3d::MultiLayerSpinningLidar"                           # 多线雷达插件
-      is_local_planner: false                                                    # 该雷达层用于全局规划
-      input_preprocessed: true                                                   # 跳过重复裁剪/降采样/点云坐标变换
-      pub_gbl_marking_for_visualization: false                                    # 是否发布全局标记点用于可视化
-      vertical_FOV_top: 15.0                                                     # 垂直视场上限（deg）
-      vertical_FOV_bottom: -15.0                                                 # 垂直视场下限（deg）
-      scan_effective_positive_start: 0.0                                         # 正向扫描有效起始角（deg）
-      scan_effective_positive_end: 180.0                                         # 正向扫描有效终止角（deg）
-      scan_effective_negative_start: -0.0                                        # 反向扫描有效起始角（deg）
-      scan_effective_negative_end: -180.0                                        # 反向扫描有效终止角（deg）
-      euclidean_cluster_extraction_tolerance: 0.1                                # 欧式聚类距离阈值（m）
-      euclidean_cluster_extraction_min_cluster_size: 1                           # 欧式聚类最小点数
-      xy_resolution: 0.05                                                        # 栅格 XY 分辨率（m）
-      height_resolution: 0.05                                                    # 高度分辨率（m）
-      segmentation_ignore_ratio: 1.1                                             # 与静态图匹配比例阈值（高于该值忽略）
-
 # 局部规划：控制后端选择与公共约束
-local_planner:
+/**/local_planner:
   ros__parameters:
     controller_frequency: 20.0                                                   # 控制循环频率（Hz）
     controller_backend: "mppi"                                                   # 控制后端 legacy_rollout / mppi

@@ -1,4 +1,4 @@
-grid_global_planner:
+/**/grid_global_planner:
   ros__parameters:
     enable_detail_log: false
     raw_route_backend: graph_a_star

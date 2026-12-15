@@ -1,124 +1,69 @@
 import os
-import tempfile
-from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (
-    DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler,
-    SetEnvironmentVariable, SetLaunchConfiguration,
-)
+from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable
 from launch.conditions import IfCondition
-from launch.event_handlers import OnShutdown
-from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import (
+    EnvironmentVariable,
+    EqualsSubstitution,
+    IfElseSubstitution,
+    LaunchConfiguration,
+    PathJoinSubstitution,
+)
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
-import yaml
-
-
-def _merge_nested_dict(target, overrides):
-    for parameter, value in overrides.items():
-        if isinstance(value, dict):
-            _merge_nested_dict(target.setdefault(parameter, {}), value)
-        else:
-            target[parameter] = value
-
-
-def configure_vehicle(context, config_path, tare_config_path, profiles_path):
-    robot = LaunchConfiguration('robot').perform(context)
-    cooperative = LaunchConfiguration('cooperative').perform(context) == 'true'
-    cmd_vel_topic = f'/{robot}/coop/cmd_vel_nav' if cooperative else f'/{robot}/cmd_vel'
-    settings = yaml.safe_load(Path(config_path).read_text(encoding='utf-8'))
-    settings['/**']['ros__parameters'].update({
-        'robot_base_frame': f'{robot}/mapping_base_link',
-        'sensor_frame': f'{robot}/mapping_lidar_link',
-        'input_cloud_topic': '/pgo/current_lidar',
-        'odom_topic': f'/{robot}/odom',
-        'cmd_vel_topic': cmd_vel_topic,
-    })
-    profile = yaml.safe_load(Path(profiles_path).read_text(encoding='utf-8'))[robot]
-    if profile.get('cuboid'):
-        _merge_nested_dict(
-            settings['/**']['ros__parameters'].setdefault('cuboid', {}),
-            profile['cuboid'],
-        )
-    mppi_profile = profile['mppi']
-    mppi = settings['local_planner']['ros__parameters']['mppi']
-    for overrides in (mppi_profile['common'], mppi_profile.get('exploration', {})):
-        _merge_nested_dict(mppi, overrides)
-
-    tare_settings = yaml.safe_load(Path(tare_config_path).read_text(encoding='utf-8'))
-    tare_vehicle_path = Path(tare_config_path).with_name(f'tare_exploration_{robot}.yaml')
-    tare_vehicle_overrides = yaml.safe_load(tare_vehicle_path.read_text(encoding='utf-8')) or {}
-    _merge_nested_dict(tare_settings, tare_vehicle_overrides)
-
-    vehicle_height = '0.75' if robot == 'diff_drive' else '0.90'
-
-    directory = tempfile.TemporaryDirectory(prefix='dddmr_exploration_')
-    rewritten_config = Path(directory.name) / 'exploration.yaml'
-    rewritten_config.write_text(yaml.safe_dump(settings), encoding='utf-8')
-    rewritten_tare_config = Path(directory.name) / f'tare_exploration_{robot}.yaml'
-    rewritten_tare_config.write_text(yaml.safe_dump(tare_settings), encoding='utf-8')
-
-    def remove_config(_context):
-        directory.cleanup()
-
-    return [
-        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_config)])),
-        SetLaunchConfiguration('active_exploration_config', str(rewritten_config)),
-        SetLaunchConfiguration('active_tare_config', str(rewritten_tare_config)),
-        SetLaunchConfiguration('active_vehicle_height', vehicle_height),
-        SetLaunchConfiguration('active_exploration_cmd_vel', cmd_vel_topic),
-    ]
 
 
 def generate_launch_description():
     exploration_share_dir = get_package_share_directory('tare_exploration')
     p2p_share_dir = get_package_share_directory('p2p_move_base')
 
-    use_sim = LaunchConfiguration('use_sim')
+    use_sim = ParameterValue(LaunchConfiguration('use_sim'), value_type=bool)
     use_rviz = LaunchConfiguration('use_rviz')
     rviz_config = LaunchConfiguration('rviz_config')
     robot = LaunchConfiguration('robot')
+    cooperative = LaunchConfiguration('cooperative')
+
     mapping_base = ParameterValue([robot, '/mapping_base_link'], value_type=str)
     mapping_lidar = ParameterValue([robot, '/mapping_lidar_link'], value_type=str)
     base_odometry = '/pgo/base_odom'
     registered_scan = '/pgo/current_lidar'
 
+    active_vehicle_height = ParameterValue(
+        IfElseSubstitution(
+            EqualsSubstitution(robot, 'diff_drive'),
+            if_value='0.75',
+            else_value='0.90',
+        ),
+        value_type=float,
+    )
+    active_exploration_cmd_vel = IfElseSubstitution(
+        EqualsSubstitution(cooperative, 'true'),
+        if_value=['/', robot, '/coop/cmd_vel_nav'],
+        else_value=['/', robot, '/cmd_vel'],
+    )
+
     exploration_config = os.path.join(
-        exploration_share_dir,
-        'config',
-        'p2p_move_base_exploration.yaml',
+        exploration_share_dir, 'config', 'p2p_move_base_exploration.yaml',
     )
     terrain_analysis_config = os.path.join(
-        exploration_share_dir,
-        'config',
-        'terrain_analysis.yaml',
+        exploration_share_dir, 'config', 'terrain_analysis.yaml',
     )
     tare_config = os.path.join(
-        exploration_share_dir,
-        'config',
-        'tare_exploration.yaml',
+        exploration_share_dir, 'config', 'tare_exploration.yaml',
     )
-    profiles_config = os.path.join(
-        p2p_share_dir,
-        'config',
-        'mppi_vehicle_profiles.yaml',
-    )
+    vehicle_config = PathJoinSubstitution([
+        p2p_share_dir, 'config', ['vehicle_', robot, '.yaml'],
+    ])
+    tare_vehicle_config = PathJoinSubstitution([
+        exploration_share_dir, 'config', ['tare_exploration_', robot, '.yaml'],
+    ])
     default_rviz_config = os.path.join(
-        exploration_share_dir,
-        'rviz',
-        'tare_exploration.rviz',
+        exploration_share_dir, 'rviz', 'tare_exploration.rviz',
     )
-    active_exploration_config = LaunchConfiguration(
-        'active_exploration_config', default=exploration_config)
-    active_tare_config = LaunchConfiguration(
-        'active_tare_config', default=tare_config)
-    active_vehicle_height = LaunchConfiguration(
-        'active_vehicle_height', default='0.75')
-    active_exploration_cmd_vel = LaunchConfiguration(
-        'active_exploration_cmd_vel', default='/diff_drive/cmd_vel')
+
     fastdds_profile = EnvironmentVariable(
         'FASTRTPS_DEFAULT_PROFILES_FILE',
         default_value=PathJoinSubstitution([
@@ -128,8 +73,12 @@ def generate_launch_description():
     fastdds_env = {'FASTRTPS_DEFAULT_PROFILES_FILE': fastdds_profile}
 
     return LaunchDescription([
-        DeclareLaunchArgument('robot', default_value='diff_drive',
-                              choices=('diff_drive', 'ackermann')),
+        DeclareLaunchArgument(
+            'robot',
+            default_value='diff_drive',
+            choices=('diff_drive', 'ackermann'),
+            description='Vehicle profile (diff_drive or ackermann).',
+        ),
         DeclareLaunchArgument(
             'cooperative',
             default_value='false',
@@ -155,10 +104,6 @@ def generate_launch_description():
             description='Path to the RViz configuration file.',
         ),
         SetEnvironmentVariable('RCUTILS_COLORIZED_OUTPUT', '1'),
-        OpaqueFunction(
-            function=configure_vehicle,
-            args=[exploration_config, tare_config, profiles_config],
-        ),
 
         # 1. 近场 3D 地形与坡道可通行性分析 (/terrain_map)
         Node(
@@ -174,7 +119,7 @@ def generate_launch_description():
             ],
             parameters=[terrain_analysis_config, {
                 'use_sim_time': use_sim,
-                'vehicleHeight': ParameterValue(active_vehicle_height, value_type=float),
+                'vehicleHeight': active_vehicle_height,
             }],
         ),
 
@@ -198,7 +143,7 @@ def generate_launch_description():
                 'clearingDis': 30.0,
                 'useSorting': False,
                 'quantileZ': 0.1,
-                'vehicleHeight': ParameterValue(active_vehicle_height, value_type=float),
+                'vehicleHeight': active_vehicle_height,
                 'voxelPointUpdateThre': 100,
                 'voxelTimeUpdateThre': 2.0,
                 'lowerBoundZ': -2.5,
@@ -212,7 +157,7 @@ def generate_launch_description():
             }],
         ),
 
-        # 3. TARE 分层 3D 自主探索选点器（按 robot 合并车型参数）
+        # 3. TARE 分层 3D 自主探索选点器（原生叠加车型参数）
         Node(
             package='tare_exploration',
             executable='tare_planner_node',
@@ -220,11 +165,15 @@ def generate_launch_description():
             output='screen',
             respawn=False,
             additional_env=fastdds_env,
-            parameters=[active_tare_config, {
-                'use_sim_time': use_sim,
-                'sub_state_estimation_topic_': base_odometry,
-                'sub_registered_scan_topic_': registered_scan,
-            }],
+            parameters=[
+                tare_config,
+                tare_vehicle_config,
+                {
+                    'use_sim_time': use_sim,
+                    'sub_state_estimation_topic_': base_odometry,
+                    'sub_registered_scan_topic_': registered_scan,
+                },
+            ],
         ),
 
         # 4. 探索桥接节点：提供轻量 /get_plan，并将 /way_point 转发给 /p2p_move_base
@@ -250,7 +199,7 @@ def generate_launch_description():
             }],
         ),
 
-        # 6. p2p_move_base 导航与 CUDA MPPI 局部控制（按 robot 切换车型配置）
+        # 5. p2p_move_base 导航与 CUDA MPPI 局部控制（原生叠加车型配置）
         Node(
             package='p2p_move_base',
             executable='p2p_move_base_node',
@@ -258,20 +207,26 @@ def generate_launch_description():
             respawn=False,
             emulate_tty=True,
             additional_env=fastdds_env,
-            parameters=[active_exploration_config, {
-                'use_sim_time': use_sim,
-                'robot_base_frame': mapping_base,
-                'sensor_frame': mapping_lidar,
-                'input_cloud_topic': registered_scan,
-                'odom_topic': ParameterValue(['/', robot, '/odom'], value_type=str),
-                'cmd_vel_topic': ParameterValue(active_exploration_cmd_vel, value_type=str),
-            }],
+            parameters=[
+                exploration_config,
+                vehicle_config,
+                tare_vehicle_config,
+                {
+                    'use_sim_time': use_sim,
+                    'robot_base_frame': mapping_base,
+                    'sensor_frame': mapping_lidar,
+                    'input_cloud_topic': registered_scan,
+                    'odom_topic': ParameterValue(['/', robot, '/odom'], value_type=str),
+                    'cmd_vel_topic': ParameterValue(active_exploration_cmd_vel, value_type=str),
+                },
+            ],
         ),
 
         Node(
             package='rviz2',
             executable='rviz2',
             name='rviz2',
+            output='screen',
             arguments=['-d', rviz_config],
             emulate_tty=True,
             condition=IfCondition(use_rviz),

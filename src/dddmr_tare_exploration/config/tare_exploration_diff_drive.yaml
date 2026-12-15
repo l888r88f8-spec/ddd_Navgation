@@ -2,7 +2,7 @@
 # 由 tare_exploration.launch.py 在 tare_exploration.yaml 基础上按 robot:=diff_drive 合并加载。
 # 实测基线：base_contact_height = 0.1525 m，雷达距地 0.460 m，车体包络 0.78 m × 0.50 m × 0.70 m（inscribed_radius = 0.46 m）。
 
-tare_planner_node:
+/**/tare_planner_node:
   ros__parameters:
     # 差速车可原地转向，缩短前瞻避免跳过局部房间/死角
     kLookAheadDistance: 4.0
@@ -33,3 +33,10 @@ tare_planner_node:
     kMinAddPointNumSmall: 30
     kMinAddPointNumBig: 50
     kMinAddFrontierPointNum: 15
+
+/**/local_planner:
+  ros__parameters:
+    mppi:
+      ObstaclesCritic:
+        inflation_radius: 2.2
+        trajectory_point_step: 2

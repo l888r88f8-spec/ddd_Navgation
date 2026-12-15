@@ -1,4 +1,4 @@
-multilayer_explorer:
+/**:
   ros__parameters:
     mapping_backend: "voxel"
     global_frame: "map"

@@ -33,7 +33,7 @@ ros2 launch p2p_move_base p2p_move_base_navigation.launch.py \
 
 - `planner:=grid` 使用多层栅格规划器，`planner:=original` 使用原版全局规划器。
 - `use_rviz:=true` 启动 RViz。仿真或 rosbag 回放时，使用 `use_sim:=true` 并提供 `/clock`。
-- 规划与车型参数见 [栅格导航配置](src/dddmr_p2p_move_base/config/p2p_move_base_grid_localization.yaml)、[原版导航配置](src/dddmr_p2p_move_base/config/p2p_move_base_localization.yaml)和[车型配置](src/dddmr_p2p_move_base/config/mppi_vehicle_profiles.yaml)。
+- 规划与车型参数见 [栅格导航配置](src/dddmr_p2p_move_base/config/p2p_move_base_grid_localization.yaml)、[原版导航配置](src/dddmr_p2p_move_base/config/p2p_move_base_localization.yaml)及车型叠加配置（[差速车](src/dddmr_p2p_move_base/config/vehicle_diff_drive.yaml) / [阿克曼车](src/dddmr_p2p_move_base/config/vehicle_ackermann.yaml)）。
 
 ### 地图缓存
 

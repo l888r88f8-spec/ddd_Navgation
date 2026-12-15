@@ -1863,7 +1863,14 @@ void GridGlobalPlanner::LoadOfflineConfiguration()
   }
   config_.enable_perception_export =
     config_.enable_perception_export && static_cast<bool>(scene_snapshot_provider_);
-  if (config_.enable_perception_export &&
+  // Direct dynamic obstacle mode (Plan A): allow standalone grid_global_planner_node
+  // to consume preprocessed local dynamic obstacle clouds directly on top of an
+  // offline GridMap.bin baseline without running perception_3d_global or mapground.
+  const bool direct_dynamic_cloud =
+    !config_.enable_perception_export &&
+    config_.enable_raw_cloud_fallback &&
+    config_.enable_dynamic_obstacle_cloud;
+  if ((config_.enable_perception_export || direct_dynamic_cloud) &&
     config_.vehicle.body_max_configured)
   {
     // The shared cuboid supplies the real vehicle top. A lidar return inside
@@ -1873,9 +1880,11 @@ void GridGlobalPlanner::LoadOfflineConfiguration()
       config_.vehicle.base_contact_height_m + config_.vehicle.body_max.z;
   }
   config_.enable_source_observation = false;
-  config_.enable_raw_cloud_fallback = false;
   config_.enable_static_obstacle_cloud = false;
-  config_.enable_dynamic_obstacle_cloud = false;
+  if (!direct_dynamic_cloud) {
+    config_.enable_raw_cloud_fallback = false;
+    config_.enable_dynamic_obstacle_cloud = false;
+  }
 }
 
 bool GridGlobalPlanner::UseGlobalAsStaticObstacles() const noexcept
@@ -2369,7 +2378,8 @@ void GridGlobalPlanner::StartMapWorker()
 bool GridGlobalPlanner::BuildOfflineSnapshotFromClouds(
   const std::vector<Point3> & global_points,
   const std::vector<Point3> & ground_points,
-  const perception_3d::SourceMapIdentity & source_input_identity)
+  const perception_3d::SourceMapIdentity & source_input_identity,
+  bool cache_only)
 {
   // Start before any reconstruction/adoption work for this attempt. The value
   // is consumed only by the success logs after a usable map is truly ready.
@@ -2484,6 +2494,9 @@ bool GridGlobalPlanner::BuildOfflineSnapshotFromClouds(
   }
 
   if (!loaded_from_cache) {
+    if (cache_only) {
+      return false;
+    }
     if (config_.offline.global_cloud_mode) {
       RCLCPP_INFO(
         get_logger(),
@@ -2568,7 +2581,11 @@ bool GridGlobalPlanner::BuildOfflineSnapshotFromClouds(
   }
   SetExpectedStaticSourceIdentity(source_input_identity);
 
-  if (config_.enable_perception_export && scene_snapshot_provider_) {
+  const bool use_worker_adoption =
+    (config_.enable_perception_export && scene_snapshot_provider_) ||
+    (config_.enable_raw_cloud_fallback && config_.enable_dynamic_obstacle_cloud) ||
+    !external_cloud_topic_.empty();
+  if (use_worker_adoption) {
     // The in-process profile must let the single map worker own the adopted
     // baseline: it preserves the prebuilt fine-terrain pointer/revision and the
     // static layer while applying later dynamic overlay updates incrementally.
@@ -2791,6 +2808,35 @@ void GridGlobalPlanner::StaticMapLoop()
   // passed to the Grid terrain builder.
   PointCloud2::ConstSharedPtr accepted_ground_message;
   PointCloud2::ConstSharedPtr accepted_global_message;
+
+  // Direct offline cache startup: when scene source gating is not active and
+  // GridMap.bin already exists on disk, load and adopt it immediately without
+  // waiting for pcl_publisher mapground/mapcloud topics. If the cache is
+  // missing or invalid, seamlessly fall through to wait for latched clouds.
+  if (!SceneSourceGatingEnabled() && !config_.offline.cache_file.empty()) {
+    try {
+      if (BuildOfflineSnapshotFromClouds(
+          {}, {}, perception_3d::SourceMapIdentity{}, true))
+      {
+        input.MarkBuilt();
+        std::lock_guard<std::mutex> lock(static_input_mutex_);
+        static_ground_message_.reset();
+        static_global_message_.reset();
+        static_ground_pending_ = false;
+        static_global_pending_ = false;
+        return;
+      }
+    } catch (const std::exception & exception) {
+      RCLCPP_WARN(
+        get_logger(),
+        "direct offline cache load failed; waiting for latched static clouds: %s",
+        exception.what());
+    } catch (...) {
+      RCLCPP_WARN(
+        get_logger(),
+        "direct offline cache load failed; waiting for latched static clouds");
+    }
+  }
 
   while (!shutting_down_.load(std::memory_order_relaxed)) {
     PointCloud2::ConstSharedPtr ground;
@@ -3732,7 +3778,7 @@ void GridGlobalPlanner::ProcessSourceCloud(
     return;
   }
   const bool external = kind == CloudKind::kExternal;
-  if (external && config_.offline.enabled &&
+  if ((external || kind == CloudKind::kDynamic) && config_.offline.enabled &&
     !static_map_ready_.load(std::memory_order_acquire))
   {
     return;
@@ -3772,6 +3818,26 @@ void GridGlobalPlanner::ProcessSourceCloud(
     return;
   }
   if (points.empty()) {
+    if (kind == CloudKind::kDynamic) {
+      // Clear stale dynamic obstacles once when the local obstacle cloud
+      // transitions to an empty frame (obstacle moved away or left the window).
+      if (dynamic_cloud_active_.load(std::memory_order_relaxed)) {
+        const MapUpdateResult clear_result =
+          map_worker_->SubmitSourceRemoval(config_.dynamic_obstacle_cloud_topic);
+        if (clear_result.status == MapUpdateStatus::kAccepted ||
+          clear_result.status == MapUpdateStatus::kQueueFullCoalesced)
+        {
+          dynamic_cloud_active_.store(false, std::memory_order_relaxed);
+        } else {
+          PublishDiagnostics(
+            0, 0, "map_input", "source_clear_rejected",
+            std::string(MapUpdateStatusToString(clear_result.status)) + ":" +
+            clear_result.detail,
+            0.0, nullptr);
+        }
+      }
+      return;
+    }
     // The frozen source snapshot contract rejects empty observations. An empty
     // complete replacement is not submitted; TTL will eventually retire the old
     // contribution instead of silently clearing it.
@@ -3809,6 +3875,12 @@ void GridGlobalPlanner::ProcessSourceCloud(
 
   const MapUpdateResult result =
     map_worker_->SubmitSource(std::move(observation));
+  if (kind == CloudKind::kDynamic &&
+    (result.status == MapUpdateStatus::kAccepted ||
+    result.status == MapUpdateStatus::kQueueFullCoalesced))
+  {
+    dynamic_cloud_active_.store(true, std::memory_order_relaxed);
+  }
   if (external && result.status == MapUpdateStatus::kAccepted) {
     external_stamp_ns_ = stamp_ns;
     external_expiry_ns_ = SteadyNowNs() + remaining_ns;

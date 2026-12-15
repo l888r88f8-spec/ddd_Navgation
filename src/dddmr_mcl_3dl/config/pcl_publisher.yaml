@@ -1,4 +1,4 @@
-pcl_publisher:
+/**/pcl_publisher:
   ros__parameters:
     map_rotate_around_x: 0.0
     map_rotate_around_y: 0.0

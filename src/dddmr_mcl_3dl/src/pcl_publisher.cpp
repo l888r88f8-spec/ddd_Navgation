@@ -243,7 +243,9 @@ PCLPublisherNode::PCLPublisherNode(std::string name): Node(name){
     pub_map_->publish(ros_msg_map_cloud);
   }
 
-  if (pcl::io::loadPCDFile<pcl::PointXYZ> (ground_dir_, *map_ground) == -1) //* load the file
+  if (ground_dir_.empty()) {
+    RCLCPP_INFO(this->get_logger(), "ground_dir is empty; skipping mapground publication.");
+  } else if (pcl::io::loadPCDFile<pcl::PointXYZ> (ground_dir_, *map_ground) == -1) //* load the file
   {
     RCLCPP_ERROR(this->get_logger(), "Couldn't read ground pcd.");
   }

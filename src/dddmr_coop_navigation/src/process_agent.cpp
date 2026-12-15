@@ -445,18 +445,20 @@ private:
     if (!fs::is_directory(path) || !isPathUnder(path, map_root_)) {
       throw std::invalid_argument("map must be a directory under the configured map root");
     }
-    const std::vector<std::string> required = need_ground ?
-      std::vector<std::string>{"GlobalMap.pcd", "GroundMap.pcd"} :
-      std::vector<std::string>{"GlobalMap.pcd"};
-    for (const auto & fname : required) {
-      const fs::path fpath = path / fname;
-      if (!fs::exists(fpath)) {
-        throw std::invalid_argument(fname + " must exist within the selected map");
-      }
-      const fs::path canon = fs::canonical(fpath);
-      if (!isPathUnder(canon, path) || !fs::is_regular_file(canon)) {
-        throw std::invalid_argument(fname + " must be a file within the selected map");
-      }
+    const auto validate_file = [&path](const std::string & fname) {
+        const fs::path fpath = path / fname;
+        if (!fs::exists(fpath)) {
+          return false;
+        }
+        const fs::path canon = fs::canonical(fpath);
+        return isPathUnder(canon, path) && fs::is_regular_file(canon);
+      };
+    if (!validate_file("GlobalMap.pcd")) {
+      throw std::invalid_argument("GlobalMap.pcd must exist within the selected map");
+    }
+    if (need_ground && !validate_file("GridMap.bin") && !validate_file("GroundMap.pcd")) {
+      throw std::invalid_argument(
+        "GridMap.bin or GroundMap.pcd must exist within the selected map");
     }
     return path;
   }

@@ -347,7 +347,8 @@ private:
   bool BuildOfflineSnapshotFromClouds(
     const std::vector<Point3> & global_points,
     const std::vector<Point3> & ground_points,
-    const perception_3d::SourceMapIdentity & source_input_identity);
+    const perception_3d::SourceMapIdentity & source_input_identity,
+    bool cache_only = false);
   // Monotonic seconds since the current one-shot static-map reconstruction
   // started. Zero before any build starts.
   double StaticMapLoadElapsedSeconds() const;
@@ -702,6 +703,7 @@ private:
   bool online_ground_updated_{false};
   bool online_obstacle_updated_{false};
   std::atomic<bool> static_map_ready_{false};
+  std::atomic<bool> dynamic_cloud_active_{false};
   // Set when a prebuilt offline snapshot is queued for worker adoption. The
   // store handoff callback consumes it only after SnapshotStore::TryPublish
   // accepts the adopted snapshot, so readiness can never outrun the store.

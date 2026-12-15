@@ -25,7 +25,7 @@
       blt: [-0.38, 0.32, 0.55]                                  # back-left-top
       brt: [-0.38, -0.32, 0.55]                                 # back-right-top
 
-p2p_move_base:
+/**/p2p_move_base:
   ros__parameters:
     orchestrator_frequency: 10.0                                 # 外层控制调度频率，与 local_planner.controller_frequency 一致（10Hz）
     route_request_patience: 90.0                                 # 等待全局路径请求返回的最大时长（s）
@@ -50,13 +50,13 @@ p2p_move_base:
     recovery_action_name: ""                                     # 恢复行为名，空字符串表示不显式指定
 
 # 全局规划：路径请求与后端选择
-global_plan_manager:
+/**/global_plan_manager:
   ros__parameters:
     route_action_name: "get_plan"                                # 全局规划 action 名称
     route_request_frequency: -1.0                                # 路径请求采用事件触发
     freeze_route_per_goal: false
 
-global_planner:
+/**/global_planner:
   ros__parameters:
     enable_detail_log: false                                     # 是否开启详细日志
     # use_pre_graph: true
@@ -97,7 +97,7 @@ global_planner:
       allow_sample_nearest_fallback: false                        # 采样投影失败时是否允许最近邻回退
 
 # 全局感知
-perception_3d_global:
+/**/perception_3d_global:
   ros__parameters:
     enable_detail_log: false                                     # 是否开启感知层详细日志
     max_obstacle_distance: 9999.0                                # 障碍最大采样距离（m）
@@ -144,7 +144,7 @@ perception_3d_global:
       segmentation_ignore_ratio: 1.1                             # 与静态图匹配比例阈值（高于该值忽略）
 
 # 局部规划：控制后端选择与公共约束
-local_planner:
+/**/local_planner:
   ros__parameters:
     # 局部规划器公共参数
     controller_frequency: 10.0                                   # 控制循环频率（Hz）
