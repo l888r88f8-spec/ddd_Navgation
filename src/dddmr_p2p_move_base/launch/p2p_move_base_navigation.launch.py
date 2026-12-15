@@ -79,6 +79,12 @@ def generate_launch_description():
                 FindPackageShare('p2p_move_base'), 'config', 'fastdds_shm_profile.xml',
             ]),
         ),
+        'CYCLONEDDS_URI': EnvironmentVariable(
+            'CYCLONEDDS_URI',
+            default_value=['file://', PathJoinSubstitution([
+                FindPackageShare('p2p_move_base'), 'config', 'cyclonedds.xml',
+            ])],
+        ),
     }
 
     cmd_vel = IfElseSubstitution(
