@@ -69,7 +69,7 @@
     causal_prune_max_index_jump: 15
     causal_prune_max_arc_jump: 2.0
     causal_prune_max_lateral_distance: 20.0
-    causal_prune_max_heading_error: 1.75
+    causal_prune_max_heading_error: 3.14                                         # 允许 graph_a_star 背向起点起步并触发阿克曼掉头
     max_prune_failure_cycles: 3
     allow_offroute_anchor_recovery: true
     cached_pruned_path_timeout_sec: 0.8

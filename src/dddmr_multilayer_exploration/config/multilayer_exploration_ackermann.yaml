@@ -43,7 +43,7 @@
 
 /**/grid_global_planner:
   ros__parameters:
-    raw_route_backend: "hybrid_a_star"
+    raw_route_backend: "graph_a_star"
     offline:
       max_slope_rad: 0.53
       max_normal_angle_rad: 0.45
