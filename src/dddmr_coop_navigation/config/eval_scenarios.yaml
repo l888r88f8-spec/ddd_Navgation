@@ -1,23 +1,133 @@
 # Multi-scenario evaluation suite for cooperative navigation (coop_eval_arena).
-# Run with:
+# Waypoints are expressed in ROS `map` frame (transformed from MuJoCo `world` via scene_meta.json
+# and verified >= 1.1m clear of all walls, pillars, and runtime unknown obstacles).
+#
+# Quick preview:
 #   ros2 run dddmr_coop_navigation coop_eval_batch.py run \
 #     --config $(ros2 pkg prefix dddmr_coop_navigation)/share/dddmr_coop_navigation/config/eval_scenarios.yaml \
-#     --output-dir ~/eval_results/suite_01
+#     --output-dir ~/eval_results/e00_preview --only e00a_single_diff_drive,e00b_dual_auto_assign --dry-run
 
 defaults:
   robots: "diff_drive,ackermann"
-  gt_topic_template: "/{robot}/ground_truth/odom"
+  gt_topic_template: "/{robot}/ground_truth"
+  collision_topic_template: "/{robot}/sim/collision"
+  collision_detail_topic_template: "/{robot}/sim/collision_detail"
+  scene_meta: "/home/nvidia/map/coop_eval_arena/scene_meta.json"
+  net_ifaces: "enP2p1s0,lo"
   use_sim_time: true
+  reset_sim: true
+  reset_service: "/sim/reset_world"
+  post_reset_settle_sec: 2.5
+  record_bag: false
+  mode: "reload"
+  mapping_group: "none"
+  map_id: "coop_eval_arena_prior"
   repeats: 3
-  duration_sec: 120.0
+  duration_sec: 150.0
   stop_on_mission_done: true
   cooldown_sec: 3.0
   base_seed: 42
-  # Optional shared waypoints (uncomment/customize for arena coordinates, or pass --no-dispatch-mission)
-  tasks: []
+  # Default shared 4-waypoint dual-robot route across Zones A, B, C1, E (map frame):
+  #   T1: A_wide_west    (world  2.0,  3.0) -> map (12.14,  0.00)
+  #   T2: B_south_bay    (world -6.0, -0.5) -> map (20.11,  3.58)
+  #   T3: C1_east_entry  (world  5.5, -9.5) -> map ( 8.52, 12.47)
+  #   T4: E_west_exit    (world  2.5, 14.1) -> map (11.76,-11.10)
+  tasks:
+    - {task_id: 1, x: 12.14, y:  0.00, z: -0.17, yaw: 0.01, preferred_robot: "", note: "A_wide_west"}
+    - {task_id: 2, x: 20.11, y:  3.58, z: -0.15, yaw: 1.58, preferred_robot: "", note: "B_south_bay"}
+    - {task_id: 3, x:  8.52, y: 12.47, z: -0.21, yaw: 0.01, preferred_robot: "", note: "C1_east_entry"}
+    - {task_id: 4, x: 11.76, y: -11.10, z: -0.15, yaw: 0.01, preferred_robot: "", note: "E_west_exit"}
 
 scenarios:
+  # ===========================================================================
+  # E00a / E00b / E00c: Navigation & Takeover Baselines (Section 5 E00)
+  # ===========================================================================
+  - name: e00a_single_diff_drive
+    experiment_id: "E00a"
+    group: "B0"
+    zone: "ABC"
+    role_tag: "diff"
+    description: "E00a single-robot baseline (diff_drive): wide A -> blind-corner B -> common narrow C1."
+    duration_sec: 180.0
+    tasks:
+      - {task_id: 1, x: 12.14, y:  0.00, z: -0.17, yaw: 0.01, preferred_robot: "diff_drive", note: "A_wide_west"}
+      - {task_id: 2, x: 20.11, y:  3.58, z: -0.15, yaw: 1.58, preferred_robot: "diff_drive", note: "B_south_bay"}
+      - {task_id: 3, x:  8.52, y: 12.47, z: -0.21, yaw: 0.01, preferred_robot: "diff_drive", note: "C1_east_entry"}
+      - {task_id: 4, x: 27.52, y: 12.66, z: -0.15, yaw: 0.01, preferred_robot: "diff_drive", note: "C1_west_exit"}
+    fault_injectors:
+      diff_drive: {active: false, fault_mode: "none", comms_degrade_enabled: false}
+      ackermann:  {active: false, fault_mode: "none", comms_degrade_enabled: false}
+
+  - name: e00a_single_ackermann
+    experiment_id: "E00a"
+    group: "B0"
+    zone: "ABC"
+    role_tag: "ack"
+    description: "E00a single-robot baseline (ackermann): identical waypoints as diff_drive across A/B/C1."
+    duration_sec: 180.0
+    tasks:
+      - {task_id: 1, x: 12.14, y:  0.00, z: -0.17, yaw: 0.01, preferred_robot: "ackermann", note: "A_wide_west"}
+      - {task_id: 2, x: 20.11, y:  3.58, z: -0.15, yaw: 1.58, preferred_robot: "ackermann", note: "B_south_bay"}
+      - {task_id: 3, x:  8.52, y: 12.47, z: -0.21, yaw: 0.01, preferred_robot: "ackermann", note: "C1_east_entry"}
+      - {task_id: 4, x: 27.52, y: 12.66, z: -0.15, yaw: 0.01, preferred_robot: "ackermann", note: "C1_west_exit"}
+    fault_injectors:
+      diff_drive: {active: false, fault_mode: "none", comms_degrade_enabled: false}
+      ackermann:  {active: false, fault_mode: "none", comms_degrade_enabled: false}
+
+  - name: e00b_dual_fixed_assign
+    experiment_id: "E00b"
+    group: "B0_fixed"
+    zone: "ABCE"
+    role_tag: "pair"
+    description: "E00b dual-robot baseline: manual fixed waypoint assignment across A/B/C1/E."
+    tasks:
+      - {task_id: 1, x: 12.14, y:  0.00, z: -0.17, yaw: 0.01, preferred_robot: "diff_drive", note: "A_wide_west"}
+      - {task_id: 2, x: 20.11, y:  3.58, z: -0.15, yaw: 1.58, preferred_robot: "diff_drive", note: "B_south_bay"}
+      - {task_id: 3, x:  8.52, y: 12.47, z: -0.21, yaw: 0.01, preferred_robot: "ackermann",  note: "C1_east_entry"}
+      - {task_id: 4, x: 11.76, y: -11.10, z: -0.15, yaw: 0.01, preferred_robot: "ackermann", note: "E_west_exit"}
+    fault_injectors:
+      diff_drive: {active: false, fault_mode: "none", comms_degrade_enabled: false}
+      ackermann:  {active: false, fault_mode: "none", comms_degrade_enabled: false}
+
+  - name: e00b_dual_auto_assign
+    experiment_id: "E00b"
+    group: "B0_auto"
+    zone: "ABCE"
+    role_tag: "pair"
+    description: "E00b dual-robot baseline: coordinator automatic assignment on identical A/B/C1/E waypoints."
+    fault_injectors:
+      diff_drive: {active: false, fault_mode: "none", comms_degrade_enabled: false}
+      ackermann:  {active: false, fault_mode: "none", comms_degrade_enabled: false}
+
+  - name: e00c_dual_takeover_b1
+    experiment_id: "E00c"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "pair"
+    helper: "ackermann"
+    assisted: "diff_drive"
+    description: "E00c dual-robot B1 takeover baseline: diff_drive LiDAR drops at t=15s, ackermann takes over."
+    duration_sec: 180.0
+    fault_injectors:
+      diff_drive:
+        active: false
+        fault_mode: "lidar_drop"
+        trigger_after_sec: 15.0
+        duration_sec: -1.0
+        lidar_drop_rate: 1.0
+      ackermann:
+        active: false
+        fault_mode: "none"
+        comms_degrade_enabled: false
+
+  # ===========================================================================
+  # Core Fault-Injection & Stress Presets (E02 / E03 / E05 / E06)
+  # ===========================================================================
   - name: baseline_healthy
+    experiment_id: "E00"
+    group: "B0"
+    zone: "ABCE"
+    role_tag: "pair"
     description: "Normal dual-robot operation without injected faults."
     fault_injectors:
       diff_drive:
@@ -30,6 +140,12 @@ scenarios:
         comms_degrade_enabled: false
 
   - name: fault_lidar_drop_diff
+    experiment_id: "E05"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "ack_helper"
+    helper: "ackermann"
+    assisted: "diff_drive"
     description: "Complete LiDAR dropout on diff_drive 15s after start."
     fault_injectors:
       diff_drive:
@@ -40,6 +156,12 @@ scenarios:
         lidar_drop_rate: 1.0
 
   - name: fault_lidar_noise_diff
+    experiment_id: "E02"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "ack_helper"
+    helper: "ackermann"
+    assisted: "diff_drive"
     description: "Heavy Gaussian noise + outliers on diff_drive LiDAR."
     fault_injectors:
       diff_drive:
@@ -52,6 +174,12 @@ scenarios:
         lidar_outlier_range_m: 6.0
 
   - name: fault_gradual_drift_ackermann
+    experiment_id: "E03"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "diff_helper"
+    helper: "diff_drive"
+    assisted: "ackermann"
     description: "Silent gradual localization drift on ackermann."
     fault_injectors:
       ackermann:
@@ -66,6 +194,12 @@ scenarios:
         drift_max_yaw_rad: 0.8
 
   - name: low_cost_follower_mask
+    experiment_id: "E05"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "ack_helper"
+    helper: "ackermann"
+    assisted: "diff_drive"
     description: "Radar-less low-cost follower (diff_drive LiDAR masked from t=0)."
     fault_injectors:
       diff_drive:
@@ -75,7 +209,11 @@ scenarios:
         low_cost_publish_empty: false
 
   - name: weak_network_degraded
-    description: "Weak cross-robot network (30% packet loss, burst drops, 200ms ± 60ms latency)."
+    experiment_id: "E06"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "pair"
+    description: "Weak cross-robot network (30% packet loss, burst drops, 200ms +/- 60ms latency)."
     fault_injectors:
       diff_drive:
         active: true
@@ -88,6 +226,12 @@ scenarios:
         comms_jitter_ms: 60.0
 
   - name: combined_lidar_drop_and_weak_net
+    experiment_id: "E06"
+    group: "B1"
+    zone: "ABCE"
+    role_tag: "ack_helper"
+    helper: "ackermann"
+    assisted: "diff_drive"
     description: "Stress test: diff_drive LiDAR dropout + weak cross-robot link."
     fault_injectors:
       diff_drive:
