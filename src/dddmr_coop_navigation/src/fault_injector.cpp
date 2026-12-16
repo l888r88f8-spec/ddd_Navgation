@@ -160,8 +160,8 @@ public:
     validateConfigOrThrow(cfg_);
     rng_.seed(static_cast<std::uint64_t>(cfg_.seed));
 
-    lidar_in_topic_ = declare_parameter<std::string>("lidar_in_topic", "lidar/points_raw");
-    lidar_out_topic_ = declare_parameter<std::string>("lidar_out_topic", "lidar/points");
+    lidar_in_topic_ = declare_parameter<std::string>("lidar_in_topic", "lidar/points");
+    lidar_out_topic_ = declare_parameter<std::string>("lidar_out_topic", "lidar/points_injected");
     odom_in_topic_ = declare_parameter<std::string>("odom_in_topic", "localization/odometry_raw");
     odom_out_topic_ = declare_parameter<std::string>("odom_out_topic", "localization/odometry");
     comms_cloud_in_topic_ = declare_parameter<std::string>(
@@ -180,7 +180,8 @@ public:
     }
 
     if (!odom_in_topic_.empty() && !odom_out_topic_.empty()) {
-      odom_pub_ = create_publisher<nav_msgs::msg::Odometry>(odom_out_topic_, sensorQos());
+      odom_pub_ = create_publisher<nav_msgs::msg::Odometry>(
+        odom_out_topic_, rclcpp::QoS(5).reliable());
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         odom_in_topic_, sensorQos(),
         std::bind(&FaultInjector::onOdom, this, std::placeholders::_1));
@@ -368,6 +369,7 @@ private:
     res.successful = true;
 
     std::lock_guard<std::mutex> lock(mu_);
+    const bool time_mode_changed = changesTimeMode(*this, params);
     Config next = cfg_;
     bool seed_changed = false;
     bool mode_or_active_changed = false;
@@ -460,6 +462,20 @@ private:
     }
 
     cfg_ = next;
+    if (time_mode_changed) {
+      schedule_origin_sec_.reset();
+      fault_start_sec_.reset();
+      burst_until_sec_ = -std::numeric_limits<double>::infinity();
+      last_comms_cloud_emit_sec_ = -std::numeric_limits<double>::infinity();
+      last_comms_odom_emit_sec_ = -std::numeric_limits<double>::infinity();
+      while (!delayed_clouds_.empty()) {
+        delayed_clouds_.pop();
+      }
+      while (!delayed_odoms_.empty()) {
+        delayed_odoms_.pop();
+      }
+      status_dirty_ = true;
+    }
     if (seed_changed) {
       rng_.seed(static_cast<std::uint64_t>(cfg_.seed));
     }

@@ -8,7 +8,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def _spawn_coordinator(context):
     clock = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
     enable_fault = (
-        context.launch_configurations.get("enable_fault_injector", "false").lower() == "true"
+        context.launch_configurations.get("enable_fault_injector", "true").lower() == "true"
     )
     bridge_remaps = []
     if enable_fault:
@@ -42,7 +42,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "enable_fault_injector",
-            default_value="false",
+            default_value="true",
             choices=["false", "true"],
             description="Route peer_obstacle_bridge outputs through fault_injector *_raw topics.",
         ),

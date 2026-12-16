@@ -74,8 +74,8 @@ def generate_launch_description():
             DeclareLaunchArgument("trigger_after_sec", default_value="-1.0"),
             DeclareLaunchArgument("duration_sec", default_value="-1.0"),
             DeclareLaunchArgument("seed", default_value="42"),
-            DeclareLaunchArgument("lidar_in_topic", default_value="lidar/points_raw"),
-            DeclareLaunchArgument("lidar_out_topic", default_value="lidar/points"),
+            DeclareLaunchArgument("lidar_in_topic", default_value="lidar/points"),
+            DeclareLaunchArgument("lidar_out_topic", default_value="lidar/points_injected"),
             DeclareLaunchArgument("odom_in_topic", default_value="localization/odometry_raw"),
             DeclareLaunchArgument("odom_out_topic", default_value="localization/odometry"),
             DeclareLaunchArgument(

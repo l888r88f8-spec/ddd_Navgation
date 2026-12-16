@@ -288,6 +288,7 @@ public:
     const auto expanded = expandUser(map_root_param);
     map_root_ = fs::exists(expanded) ? fs::canonical(expanded) : fs::weakly_canonical(expanded);
     default_map_ = declare_parameter<std::string>("default_map", "hesai_sim2");
+    enable_fault_injector_ = declare_parameter<bool>("enable_fault_injector", false);
 
     for (const char * cname : kTargets) {
       auto t = std::make_unique<Target>();
@@ -475,11 +476,14 @@ private:
   {
     const std::string & target = req->target;
     const std::string use_sim = std::string("use_sim:=") + (req->use_sim ? "true" : "false");
+    const std::string fault_arg =
+      std::string("enable_fault_injector:=") + (enable_fault_injector_ ? "true" : "false");
     if (target == "localization") {
       const fs::path path = selectMap(req->map_path, false);
       return {
         {"localizer", "hesai_localization.launch.py", "robot:=" + robot_,
-         "use_namespace:=true", "map_path:=" + (path / "GlobalMap.pcd").string(), use_sim},
+         "use_namespace:=true", "map_path:=" + (path / "GlobalMap.pcd").string(), use_sim,
+         fault_arg},
         path.string(), ""};
     }
     if (target == "navigation") {
@@ -496,7 +500,8 @@ private:
     }
     if (target == "mapping") {
       return {
-        {"pgo", "hesai_mapping.launch.py", "robot:=" + robot_, "use_rviz:=false", use_sim},
+        {"pgo", "hesai_mapping.launch.py", "robot:=" + robot_, "use_rviz:=false", use_sim,
+         fault_arg},
         "", ""};
     }
     if (target == "exploration") {
@@ -809,6 +814,7 @@ private:
   std::string host_;
   fs::path map_root_;
   std::string default_map_;
+  bool enable_fault_injector_{false};
   std::map<std::string, std::unique_ptr<Target>> targets_;
   std::map<std::string, DriverConfig> drivers_;
 
