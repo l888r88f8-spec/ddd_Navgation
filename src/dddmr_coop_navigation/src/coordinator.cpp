@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <map>
 #include <memory>
@@ -140,6 +141,9 @@ private:
     bool recover{false};
     bool seen{false};
     bool handshook{false};
+    bool manual_lock{false};
+    double healthy_since{-1.0};
+    std::deque<double> auto_recover_times;
   };
 
   struct Flight
@@ -310,9 +314,9 @@ private:
         tryRecover(cname);
       }
     } else if (cmd == MC::TRIGGER_TAKEOVER && vehicles_.count(name) > 0) {
-      fault(name);
+      fault(name, true);
     } else if (cmd == MC::RECOVER_ROBOT && vehicles_.count(name) > 0) {
-      if (!tryRecover(name)) {
+      if (!tryRecover(name, true)) {
         res->ok = false;
         res->message = "vehicle must be healthy and confirmed stopped";
         return;
@@ -349,25 +353,36 @@ private:
            !v.motion->nav_permitted;
   }
 
-  bool tryRecover(const std::string & name)
+  bool tryRecover(const std::string & name, bool manual = true)
   {
     using HS = dddmr_coop_msgs::msg::RobotHealthStatus;
-    const auto health = externalHealth(vehicles_.at(name));
+    auto & v = vehicles_.at(name);
+    const auto health = externalHealth(v);
     const bool health_ok = !health ||
       health->health_state == HS::HEALTHY ||
       health->health_state == HS::CAMERA_LOST;
     if (!health_ok || !stopped(name) || flights_.count(name) > 0) {
       return false;
     }
-    vehicles_.at(name).recover = true;
+    if (manual) {
+      v.manual_lock = false;
+      v.auto_recover_times.clear();
+    }
+    v.healthy_since = -1.0;
+    v.recover = true;
     return true;
   }
 
-  void fault(const std::string & name)
+  void fault(const std::string & name, bool manual = false)
   {
     mission_.robots.at(name).locked = true;
-    vehicles_.at(name).recover = false;
-    vehicles_.at(name).handshook = true;
+    auto & v = vehicles_.at(name);
+    v.recover = false;
+    v.handshook = true;
+    v.healthy_since = -1.0;
+    if (manual) {
+      v.manual_lock = true;
+    }
     auto it = flights_.find(name);
     if (it != flights_.end() && it->second->disposition != "cancel") {
       auto & flight = it->second;
@@ -439,6 +454,8 @@ private:
       if (v.recover) {
         robot.locked = false;
         v.recover = false;
+        v.manual_lock = false;
+        v.healthy_since = -1.0;
       }
     }
 
@@ -460,7 +477,48 @@ private:
     const bool idle_fault = !robot.locked &&
       ((v.seen && !robot.online) || (lease_ok && v.motion->locked));
     if (in_flight_fault || idle_fault) {
-      fault(name);
+      fault(name, false);
+      return;
+    }
+
+    if (robot.locked && !v.recover && !v.manual_lock) {
+      const bool ready_to_recover = robot.healthy && robot.pose_valid &&
+        stopped(name) && flights_.count(name) == 0 &&
+        v.motion && !v.motion->manual_active;
+      if (!ready_to_recover) {
+        v.healthy_since = -1.0;
+      } else {
+        const double now = monoNowSec();
+        if (v.healthy_since < 0.0) {
+          v.healthy_since = now;
+        } else if (now - v.healthy_since >= kAutoRecoverStableSec) {
+          while (!v.auto_recover_times.empty() &&
+            now - v.auto_recover_times.front() > kAutoRecoverWindowSec)
+          {
+            v.auto_recover_times.pop_front();
+          }
+          if (v.auto_recover_times.size() >= kAutoRecoverMaxRetries) {
+            v.manual_lock = true;
+            v.healthy_since = -1.0;
+            RCLCPP_WARN(
+              get_logger(),
+              "%s exceeded %zu auto-recoveries within %.0f s; escalating to manual lock",
+              name.c_str(), kAutoRecoverMaxRetries, kAutoRecoverWindowSec);
+          } else {
+            v.auto_recover_times.push_back(now);
+            v.recover = true;
+            v.healthy_since = -1.0;
+            RCLCPP_INFO(
+              get_logger(),
+              "%s stayed healthy and localized for %.1f s after transient fault; "
+              "auto-recovering into scheduling (%zu/%zu)",
+              name.c_str(), kAutoRecoverStableSec,
+              v.auto_recover_times.size(), kAutoRecoverMaxRetries);
+          }
+        }
+      }
+    } else if (!robot.locked) {
+      v.healthy_since = -1.0;
     }
   }
 
@@ -773,6 +831,10 @@ private:
     publishRoles();
     publishState(false);
   }
+
+  static constexpr double kAutoRecoverStableSec = 3.0;
+  static constexpr double kAutoRecoverWindowSec = 600.0;
+  static constexpr std::size_t kAutoRecoverMaxRetries = 3;
 
   double timeout_{3.0};
   double skew_warn_{0.15};
