@@ -908,6 +908,16 @@ private:
           pending->pose.orientation.x * pending->pose.orientation.y),
           1.0 - 2.0 * (pending->pose.orientation.y * pending->pose.orientation.y +
           pending->pose.orientation.z * pending->pose.orientation.z));
+        const bool is_blacklisted = std::any_of(
+          blacklist_.begin(), blacklist_.end(),
+          [&](const BlacklistedGoal & bg) {
+            if (bg.expire_time_sec > 0.0 && now_mono > bg.expire_time_sec) {
+              return false;
+            }
+            const double dxy = (bg.position.head<2>() - goal_pos.head<2>()).norm();
+            const double dz = std::fabs(bg.position.z() - goal_pos.z());
+            return dxy <= explorer_.config().blacklist_radius_m && dz <= 0.60;
+          });
         const bool same_as_active =
           active_goal_.has_value() &&
           (active_goal_->position.head<2>() - goal_pos.head<2>()).norm() < 0.75f &&
@@ -915,7 +925,7 @@ private:
         const bool hold_elapsed =
           !active_goal_.has_value() ||
           (now_mono - active_goal_->sent_time_sec) >= min_goal_hold_sec_;
-        if (!same_as_active && hold_elapsed) {
+        if (!is_blacklisted && !same_as_active && hold_elapsed) {
           FrontierCluster ext_target;
           ext_target.goal_position = goal_pos;
           ext_target.centroid = goal_pos;
