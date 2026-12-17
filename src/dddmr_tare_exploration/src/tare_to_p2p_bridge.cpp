@@ -83,14 +83,14 @@ public:
   TareToP2PBridge()
   : Node("tare_to_p2p_bridge")
   {
-    global_frame_ = declare_parameter<std::string>("global_frame", "map");
+    global_frame_ = declare_parameter<std::string>("global_frame", "diff_drive/map_local");
     robot_base_frame_ = declare_parameter<std::string>(
-      "robot_base_frame", "diff_drive/mapping_base_link");
-    const auto way_point_topic = declare_parameter<std::string>("way_point_topic", "/way_point");
-    const auto local_path_topic = declare_parameter<std::string>("local_path_topic", "/local_path");
-    const auto odom_topic = declare_parameter<std::string>("odom_topic", "/pgo/base_odom");
+      "robot_base_frame", "diff_drive/base_link");
+    const auto way_point_topic = declare_parameter<std::string>("way_point_topic", "way_point");
+    const auto local_path_topic = declare_parameter<std::string>("local_path_topic", "local_path");
+    const auto odom_topic = declare_parameter<std::string>("odom_topic", "pgo/base_odom");
     const auto finish_topic = declare_parameter<std::string>(
-      "exploration_finish_topic", "/exploration_finish");
+      "exploration_finish_topic", "exploration_finish");
     const auto route_action_name = declare_parameter<std::string>("route_action_name", "get_plan");
     const auto p2p_action_name = declare_parameter<std::string>(
       "p2p_action_name", "p2p_move_base");

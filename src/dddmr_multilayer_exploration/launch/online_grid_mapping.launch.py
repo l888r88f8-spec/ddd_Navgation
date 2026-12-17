@@ -15,10 +15,17 @@ def generate_launch_description():
 
     use_sim_time = ParameterValue(LaunchConfiguration('use_sim'), value_type=bool)
     robot = LaunchConfiguration('robot')
+    global_frame = ParameterValue(LaunchConfiguration('global_frame'), value_type=str)
     export_path = LaunchConfiguration('export_grid_map_path')
 
-    mapping_base = ParameterValue([robot, '/mapping_base_link'], value_type=str)
-    mapping_lidar = ParameterValue([robot, '/mapping_lidar_link'], value_type=str)
+    base_frame = ParameterValue([robot, '/base_link'], value_type=str)
+    lidar_frame = ParameterValue([robot, '/lidar_link'], value_type=str)
+    lidar_topic = ParameterValue(['/', robot, '/pgo/current_lidar'], value_type=str)
+    odom_topic = ParameterValue(['/', robot, '/pgo/base_odom'], value_type=str)
+    map_path_topic = ParameterValue(['/', robot, '/pgo/map_path'], value_type=str)
+    ground_cloud_topic = ParameterValue(['/', robot, '/multilayer_exploration/ground_cloud'], value_type=str)
+    obstacle_cloud_topic = ParameterValue(['/', robot, '/multilayer_exploration/obstacle_cloud'], value_type=str)
+    export_grid_map_topic = ParameterValue(['/', robot, '/grid_global_planner/export_grid_map'], value_type=str)
 
     explorer_config = os.path.join(ml_share_dir, 'config', 'multilayer_exploration.yaml')
     grid_config = os.path.join(ml_share_dir, 'config', 'grid_online_exploration.yaml')
@@ -54,6 +61,11 @@ def generate_launch_description():
             description='Vehicle profile (diff_drive: 8 deg slope, ackermann: 30 deg slope).',
         ),
         DeclareLaunchArgument(
+            'global_frame',
+            default_value=[robot, '/map_local'],
+            description='Mapping global frame ({robot}/map_local by default, or shared map in M02).',
+        ),
+        DeclareLaunchArgument(
             'use_sim',
             default_value=os.environ.get('USE_SIM_TIME') or 'false',
             description='Use simulation clock if true.',
@@ -65,11 +77,12 @@ def generate_launch_description():
         ),
         SetEnvironmentVariable('RCUTILS_COLORIZED_OUTPUT', '1'),
 
-        # 1. Online Multilayer Submap+Surfel Mapper (publishes latched ground & obstacle clouds)
+        # 1. Online Multilayer Submap+Surfel Mapper
         Node(
             package='multilayer_exploration',
             executable='multilayer_explorer_node',
             name='online_grid_mapper',
+            namespace=robot,
             output='screen',
             respawn=False,
             emulate_tty=True,
@@ -80,29 +93,40 @@ def generate_launch_description():
                 {
                     'use_sim_time': use_sim_time,
                     'node_mode': 'mapper',
-                    'sensor_frame': mapping_lidar,
+                    'global_frame': global_frame,
+                    'sensor_frame': lidar_frame,
+                    'lidar_topic': lidar_topic,
+                    'odom_topic': odom_topic,
+                    'map_path_topic': map_path_topic,
+                    'ground_cloud_topic': ground_cloud_topic,
+                    'obstacle_cloud_topic': obstacle_cloud_topic,
+                    'export_grid_map_topic': export_grid_map_topic,
                     'plan_rate_hz': 2.0,
                 },
             ],
         ),
 
-        # 2. Online Multilayer Grid Global Planner (/grid_global_planner/terrain, /get_plan, GridMap.bin export)
+        # 2. Online Multilayer Grid Global Planner
         Node(
             package='grid_global_planner',
             executable='grid_global_planner_node',
             name='grid_global_planner',
+            namespace=robot,
             output='screen',
             respawn=False,
             emulate_tty=True,
             additional_env=fastdds_env,
-            remappings=[('/grid_global_planner/path', '/global_path')],
+            remappings=[('grid_global_planner/path', 'global_path')],
             parameters=[
                 grid_config,
                 vehicle_config,
                 explorer_vehicle_config,
                 {
                     'use_sim_time': use_sim_time,
-                    'ros.robot_base_frame': mapping_base,
+                    'ros.global_frame': global_frame,
+                    'ros.robot_base_frame': base_frame,
+                    'ros.ground_cloud_topic': ground_cloud_topic,
+                    'ros.static_obstacle_cloud_topic': obstacle_cloud_topic,
                     'online_exploration.export_cache_file': export_path,
                 },
             ],

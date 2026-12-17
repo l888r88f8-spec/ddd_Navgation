@@ -4,10 +4,10 @@
     raw_route_backend: graph_a_star
 
     ros:
-      global_frame: "map"
-      robot_base_frame: "diff_drive/mapping_base_link"
-      ground_cloud_topic: "/multilayer_exploration/ground_cloud"
-      static_obstacle_cloud_topic: "/multilayer_exploration/obstacle_cloud"
+      global_frame: "diff_drive/map_local"
+      robot_base_frame: "diff_drive/base_link"
+      ground_cloud_topic: "/diff_drive/multilayer_exploration/ground_cloud"
+      static_obstacle_cloud_topic: "/diff_drive/multilayer_exploration/obstacle_cloud"
       enable_perception_export: false
       enable_raw_cloud_fallback: false
       enable_source_observation: false

@@ -25,12 +25,25 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration('use_rviz')
     rviz_config = LaunchConfiguration('rviz_config')
     robot = LaunchConfiguration('robot')
+    global_frame = ParameterValue(LaunchConfiguration('global_frame'), value_type=str)
     cooperative = LaunchConfiguration('cooperative')
     standalone_grid = LaunchConfiguration('standalone_grid')
     export_path = LaunchConfiguration('export_grid_map_path')
 
-    mapping_base = ParameterValue([robot, '/mapping_base_link'], value_type=str)
-    mapping_lidar = ParameterValue([robot, '/mapping_lidar_link'], value_type=str)
+    base_frame = ParameterValue([robot, '/base_link'], value_type=str)
+    lidar_frame = ParameterValue([robot, '/lidar_link'], value_type=str)
+    pgo_current_lidar = ParameterValue(['/', robot, '/pgo/current_lidar'], value_type=str)
+    pgo_base_odom = ParameterValue(['/', robot, '/pgo/base_odom'], value_type=str)
+    pgo_map_path = ParameterValue(['/', robot, '/pgo/map_path'], value_type=str)
+    ground_cloud_topic = ParameterValue(['/', robot, '/multilayer_exploration/ground_cloud'], value_type=str)
+    obstacle_cloud_topic = ParameterValue(['/', robot, '/multilayer_exploration/obstacle_cloud'], value_type=str)
+    frontier_cloud_topic = ParameterValue(['/', robot, '/uncovered_frontier_cloud'], value_type=str)
+    way_point_topic = ParameterValue(['/', robot, '/way_point'], value_type=str)
+    exploration_finish_topic = ParameterValue(['/', robot, '/exploration_finish'], value_type=str)
+    export_grid_map_topic = ParameterValue(['/', robot, '/grid_global_planner/export_grid_map'], value_type=str)
+    planner_snapshot_topic = ParameterValue(['/', robot, '/grid_global_planner/online_snapshot'], value_type=str)
+    p2p_action_name = ParameterValue(['/', robot, '/p2p_move_base'], value_type=str)
+    preprocessed_cloud_topic = ParameterValue(['/', robot, '/local_grid/obstacle_cloud'], value_type=str)
     active_cmd_vel = IfElseSubstitution(
         EqualsSubstitution(cooperative, 'true'),
         if_value=['/', robot, '/coop/cmd_vel_nav'],
@@ -78,6 +91,11 @@ def generate_launch_description():
             description='Vehicle profile (diff_drive: 8 deg slope, ackermann: 30 deg slope).',
         ),
         DeclareLaunchArgument(
+            'global_frame',
+            default_value=[robot, '/map_local'],
+            description='Exploration global frame ({robot}/map_local by default, or shared map in M02).',
+        ),
+        DeclareLaunchArgument(
             'cooperative',
             default_value='false',
             choices=('false', 'true'),
@@ -119,6 +137,7 @@ def generate_launch_description():
             package='multilayer_exploration',
             executable='multilayer_explorer_node',
             name='multilayer_explorer',
+            namespace=robot,
             output='screen',
             respawn=False,
             emulate_tty=True,
@@ -129,31 +148,46 @@ def generate_launch_description():
                 {
                     'use_sim_time': use_sim,
                     'node_mode': explorer_node_mode,
-                    'sensor_frame': mapping_lidar,
+                    'global_frame': global_frame,
+                    'sensor_frame': lidar_frame,
+                    'lidar_topic': pgo_current_lidar,
+                    'odom_topic': pgo_base_odom,
+                    'map_path_topic': pgo_map_path,
+                    'ground_cloud_topic': ground_cloud_topic,
+                    'obstacle_cloud_topic': obstacle_cloud_topic,
+                    'frontier_cloud_topic': frontier_cloud_topic,
+                    'way_point_topic': way_point_topic,
+                    'exploration_finish_topic': exploration_finish_topic,
+                    'export_grid_map_topic': export_grid_map_topic,
+                    'planner_snapshot_topic': planner_snapshot_topic,
+                    'p2p_action_name': p2p_action_name,
                     'export_grid_map_path': export_path,
                 },
             ],
         ),
 
-        # 2. Online Multilayer Grid Global Planner (only in standalone_grid mode;
-        #    normally owned by hesai_mapping.launch.py -> online_grid_mapping.launch.py)
+        # 2. Online Multilayer Grid Global Planner (only in standalone_grid mode)
         Node(
             package='grid_global_planner',
             executable='grid_global_planner_node',
             name='grid_global_planner',
+            namespace=robot,
             output='screen',
             respawn=False,
             emulate_tty=True,
             additional_env=fastdds_env,
             condition=IfCondition(standalone_grid),
-            remappings=[('/grid_global_planner/path', '/global_path')],
+            remappings=[('grid_global_planner/path', 'global_path')],
             parameters=[
                 grid_config,
                 vehicle_config,
                 explorer_vehicle_config,
                 {
                     'use_sim_time': use_sim,
-                    'ros.robot_base_frame': mapping_base,
+                    'ros.global_frame': global_frame,
+                    'ros.robot_base_frame': base_frame,
+                    'ros.ground_cloud_topic': ground_cloud_topic,
+                    'ros.static_obstacle_cloud_topic': obstacle_cloud_topic,
                     'online_exploration.export_cache_file': export_path,
                 },
             ],
@@ -163,6 +197,7 @@ def generate_launch_description():
         Node(
             package='p2p_move_base',
             executable='p2p_move_base_node',
+            namespace=robot,
             output='screen',
             respawn=False,
             emulate_tty=True,
@@ -173,9 +208,11 @@ def generate_launch_description():
                 explorer_vehicle_config,
                 {
                     'use_sim_time': use_sim,
-                    'robot_base_frame': mapping_base,
-                    'sensor_frame': mapping_lidar,
-                    'input_cloud_topic': '/pgo/current_lidar',
+                    'global_frame': global_frame,
+                    'robot_base_frame': base_frame,
+                    'sensor_frame': lidar_frame,
+                    'input_cloud_topic': pgo_current_lidar,
+                    'preprocessed_cloud_topic': preprocessed_cloud_topic,
                     'odom_topic': ParameterValue(['/', robot, '/odom'], value_type=str),
                     'cmd_vel_topic': ParameterValue(active_cmd_vel, value_type=str),
                 },

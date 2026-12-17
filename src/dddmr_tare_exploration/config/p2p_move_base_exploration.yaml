@@ -1,11 +1,11 @@
 /**:
   ros__parameters:
     # 公共坐标系、话题与预处理窗口
-    global_frame: "map"
-    robot_base_frame: "diff_drive/mapping_base_link"
-    sensor_frame: "diff_drive/mapping_lidar_link"
-    input_cloud_topic: "/pgo/current_lidar"                            # PGO 发布的地图坐标系雷达点云
-    preprocessed_cloud_topic: "/local_grid/obstacle_cloud"                       # 局部栅格（CUDA/CPU统一）输出非地面障碍点云
+    global_frame: "diff_drive/map_local"
+    robot_base_frame: "diff_drive/base_link"
+    sensor_frame: "diff_drive/lidar_link"
+    input_cloud_topic: "/diff_drive/pgo/current_lidar"                  # PGO 发布的地图坐标系雷达点云
+    preprocessed_cloud_topic: "/diff_drive/local_grid/obstacle_cloud"   # 局部栅格（CUDA/CPU统一）输出非地面障碍点云
     odom_topic: "/diff_drive/odom"                                                          # 底盘真实速度反馈；定位仍由 TF 提供
     perception_window_size: 8.0                                                  # GPU 局部栅格与感知窗口半径（m）
     min_obstacle_height: -1.0                                                    # 局部障碍裁剪最低相对高度（m）

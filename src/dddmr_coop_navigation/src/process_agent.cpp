@@ -482,7 +482,7 @@ private:
       const fs::path path = selectMap(req->map_path, false);
       return {
         {"localizer", "hesai_localization.launch.py", "robot:=" + robot_,
-         "use_namespace:=true", "map_path:=" + (path / "GlobalMap.pcd").string(), use_sim,
+         "map_path:=" + (path / "GlobalMap.pcd").string(), use_sim,
          fault_arg},
         path.string(), ""};
     }

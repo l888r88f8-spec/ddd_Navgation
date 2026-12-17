@@ -26,10 +26,10 @@ def generate_launch_description():
     robot = LaunchConfiguration('robot')
     cooperative = LaunchConfiguration('cooperative')
 
-    mapping_base = ParameterValue([robot, '/mapping_base_link'], value_type=str)
-    mapping_lidar = ParameterValue([robot, '/mapping_lidar_link'], value_type=str)
-    base_odometry = '/pgo/base_odom'
-    registered_scan = '/pgo/current_lidar'
+    mapping_base = ParameterValue([robot, '/base_link'], value_type=str)
+    mapping_lidar = ParameterValue([robot, '/lidar_link'], value_type=str)
+    base_odometry = ParameterValue(['/', robot, '/pgo/base_odom'], value_type=str)
+    registered_scan = ParameterValue(['/', robot, '/pgo/current_lidar'], value_type=str)
 
     active_vehicle_height = ParameterValue(
         IfElseSubstitution(
