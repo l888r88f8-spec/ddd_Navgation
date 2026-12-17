@@ -499,18 +499,35 @@ private:
         path.string(), planner};
     }
     if (target == "mapping") {
+      const std::string mode = req->planner.empty() ? "coop" : req->planner;
+      const std::string online_grid =
+        (mode == "standalone") ? "enable_online_grid:=true" : "enable_online_grid:=false";
       return {
-        {"pgo", "hesai_mapping.launch.py", "robot:=" + robot_, "use_rviz:=false", use_sim,
-         fault_arg},
-        "", ""};
+        {"pgo", "hesai_mapping.launch.py", "robot:=" + robot_, "use_rviz:=false",
+         online_grid, use_sim, fault_arg},
+        "", mode};
     }
     if (target == "exploration") {
-      const std::string mode = req->planner.empty() ? "multilayer" : req->planner;
+      const std::string mode = req->planner.empty() ? "coop" : req->planner;
       if (mode == "tare") {
         return {
           {"tare_exploration", "tare_exploration.launch.py", "robot:=" + robot_,
            "cooperative:=true", "use_rviz:=false", use_sim},
           "", "tare"};
+      }
+      if (mode == "coop" || mode == "coop_g3") {
+        return {
+          {"multilayer_exploration", "multilayer_exploration.launch.py", "robot:=" + robot_,
+           "cooperative:=true", "global_frame:=map", "external_goal_assignment:=true",
+           "use_rviz:=false", use_sim},
+          "", "coop"};
+      }
+      if (mode == "coop_g2") {
+        return {
+          {"multilayer_exploration", "multilayer_exploration.launch.py", "robot:=" + robot_,
+           "cooperative:=true", "global_frame:=map", "external_goal_assignment:=false",
+           "use_rviz:=false", use_sim},
+          "", "coop_g2"};
       }
       return {
         {"multilayer_exploration", "multilayer_exploration.launch.py", "robot:=" + robot_,
