@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -561,7 +562,8 @@ OfflineGridMapLoadResult LoadOfflineGridMap(
   const ObstacleDistanceOptions & distance_options,
   double obstacle_tile_size_m,
   std::uint64_t expected_config_hash,
-  bool verify_config_hash)
+  bool verify_config_hash,
+  double vehicle_max_slope_rad)
 {
   OfflineGridMapLoadResult result;
   if (path.empty()) {
@@ -779,6 +781,46 @@ OfflineGridMapLoadResult LoadOfflineGridMap(
     attr.occupied_vertical_extent_known = ((attr_flags & (1U << 1U)) != 0U);
     attr.observed_vertical_extent_known = ((attr_flags & (1U << 2U)) != 0U);
     attributes.emplace(node_id, attr);
+  }
+
+  // Apply per-vehicle slope projection in memory so heterogeneous robots can
+  // share one unified 30-deg geometry GridMap.bin while each enforces its own
+  // climbing limit (e.g. diff_drive 15 deg, ackermann 30 deg).
+  if (std::isfinite(vehicle_max_slope_rad) && vehicle_max_slope_rad > 0.0 &&
+    vehicle_max_slope_rad < 1.5707963267948966)
+  {
+    constexpr double kSlopeEps = 1e-6;
+    std::unordered_set<TerrainNodeId> prohibited_ids;
+    prohibited_ids.reserve(nodes.size() / 8U + 16U);
+    for (TerrainNode & node : nodes) {
+      if (node.status == TerrainStatus::kProhibited) {
+        prohibited_ids.insert(node.id);
+        continue;
+      }
+      if (node.status == TerrainStatus::kSupported && node.plane.valid) {
+        const double nz = std::clamp(std::abs(node.plane.normal.z), 0.0, 1.0);
+        const double node_slope_rad = std::acos(nz);
+        if (node_slope_rad > vehicle_max_slope_rad + kSlopeEps) {
+          node.status = TerrainStatus::kProhibited;
+          node.reason = ProhibitedReason::kExcessiveSlope;
+          prohibited_ids.insert(node.id);
+        }
+      }
+    }
+    for (TerrainConnection & conn : connections) {
+      if (conn.status != ConnectionStatus::kConnected) {
+        continue;
+      }
+      if (prohibited_ids.count(conn.source) > 0U || prohibited_ids.count(conn.target) > 0U) {
+        conn.status = ConnectionStatus::kDiscontinuous;
+        conn.reason = ConnectionReason::kProhibitedSurface;
+      } else if (std::isfinite(conn.slope) &&
+        std::abs(conn.slope) > vehicle_max_slope_rad + kSlopeEps)
+      {
+        conn.status = ConnectionStatus::kDiscontinuous;
+        conn.reason = ConnectionReason::kSlopeLimit;
+      }
+    }
   }
 
   try {

@@ -2431,7 +2431,8 @@ bool GridGlobalPlanner::BuildOfflineSnapshotFromClouds(
       dist_opts,
       config_.offline.map.obstacle_tile_size_m,
       cache_config_hash,
-      config_.offline.verify_cache_config);
+      config_.offline.verify_cache_config,
+      config_.offline.map.max_slope_rad);
     const double load_ms = std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - load_started).count();
     if (loaded.ok && loaded.snapshot) {

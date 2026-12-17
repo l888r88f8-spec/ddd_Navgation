@@ -117,7 +117,7 @@ class CoopFrontierCoordinator(Node):
             self.declare_parameter("auto_freeze_on_finish", False).value
         )
         self.grid_export_robot: str = str(
-            self.declare_parameter("grid_export_robot", "diff_drive").value
+            self.declare_parameter("grid_export_robot", "ackermann").value
         )
 
         # Latest candidate payload per robot
@@ -528,15 +528,27 @@ class CoopFrontierCoordinator(Node):
             return False, f"/coop_map/save_maps failed: {res.message if res else 'null'}"
 
         # 2) Trigger GridMap.bin + GridMapMesh.wcb1 export from online grid_global_planner
+        #    Prefer the 30-deg ackermann superset snapshot; fall back to any active robot.
         grid_bin_path = out_dir / "GridMap.bin"
         grid_mesh_path = out_dir / "GridMapMesh.wcb1"
-        if self.grid_export_robot in self.grid_export_pubs:
+        export_candidates = [self.grid_export_robot] + [
+            r for r in self.robots if r != self.grid_export_robot
+        ]
+        export_pub = None
+        for cand_r in export_candidates:
+            pub = self.grid_export_pubs.get(cand_r)
+            if pub is not None and pub.get_subscription_count() > 0:
+                export_pub = pub
+                break
+        if export_pub is None:
+            export_pub = self.grid_export_pubs.get(self.grid_export_robot)
+        if export_pub is not None:
             for p in (grid_bin_path, grid_mesh_path):
                 if p.exists():
                     p.unlink()
             exp_msg = String()
             exp_msg.data = str(grid_bin_path)
-            self.grid_export_pubs[self.grid_export_robot].publish(exp_msg)
+            export_pub.publish(exp_msg)
             t_grid = time.monotonic() + 20.0
             prev_sizes = (-1, -1)
             stable_ticks = 0

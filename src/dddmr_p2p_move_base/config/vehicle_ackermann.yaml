@@ -23,6 +23,10 @@
 /**/grid_global_planner:
   ros__parameters:
     raw_route_backend: "graph_a_star"
+    terrain:
+      max_slope_rad: 0.524
+    offline:
+      max_slope_rad: 0.524
     vehicle:
       base_contact_height_m: 0.296
     graph_a_star:

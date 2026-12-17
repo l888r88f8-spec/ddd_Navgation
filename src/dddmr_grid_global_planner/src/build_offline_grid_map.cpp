@@ -128,7 +128,7 @@ int main(int argc, char ** argv)
   OfflineStaticMapOptions options;
   options.resolution = 0.2;
   options.max_step_height_m = 0.05;
-  options.max_slope_rad = 0.26;
+  options.max_slope_rad = 0.524;
   options.layer_gap_threshold_m = 0.2;
   options.max_normal_angle_rad = 0.35;
   options.ground_duplicate_tolerance_m = 0.20;

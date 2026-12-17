@@ -1,5 +1,5 @@
 # DT01 Pro 差速车（diff_drive）标准 ROS 2 静态叠加参数文件
-# 离地间隙 45 mm，最大爬坡能力 8°，外接半径 0.46 m，支持零速原地转向。
+# 离地间隙 45 mm，最大爬坡能力 15°，外接半径 0.46 m，支持零速原地转向。
 # 在基础导航/探索 YAML 之后叠加加载，原生适配单车根命名空间与双车 /diff_drive 命名空间。
 
 /**:
@@ -23,6 +23,10 @@
 /**/grid_global_planner:
   ros__parameters:
     raw_route_backend: "graph_a_star"
+    terrain:
+      max_slope_rad: 0.262
+    offline:
+      max_slope_rad: 0.262
     vehicle:
       base_contact_height_m: 0.1525
     wheel_support:

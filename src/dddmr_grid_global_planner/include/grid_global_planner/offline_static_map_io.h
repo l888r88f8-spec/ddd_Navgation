@@ -53,12 +53,17 @@ bool SaveOfflineGridMap(
 
 // Loads an offline MapSnapshot from a "GGM1" binary file and reconstructs the
 // TerrainSnapshot, static ObstacleTileLayer, and pinned ObstacleDistanceField.
+// When vehicle_max_slope_rad > 0, nodes and connections steeper than that limit
+// are projected to prohibited/discontinuous in memory without modifying the file,
+// allowing heterogeneous vehicles (e.g. 15 deg diff_drive, 30 deg ackermann) to
+// share a single unified GridMap.bin cleanly.
 OfflineGridMapLoadResult LoadOfflineGridMap(
   const std::string & path,
   const ObstacleDistanceOptions & distance_options,
   double obstacle_tile_size_m,
   std::uint64_t expected_config_hash,
-  bool verify_config_hash);
+  bool verify_config_hash,
+  double vehicle_max_slope_rad = 0.0);
 
 // Atomically exports the terrain cells as a web-control compatible "WCB1"
 // triangle+color mesh binary so the Web UI can display the Grid terrain map
