@@ -371,6 +371,24 @@ class _RosHelper:
         finally:
             self.node.destroy_client(client)
 
+    def cancel_and_clear_mission(self, timeout_sec: float = 12.0) -> Tuple[bool, str]:
+        """Cancel any active mission/goals first, wait until flights stop, then CLEAR."""
+        # Fast path: if nothing is running, CLEAR succeeds immediately.
+        ok, msg = self.call_mission_control(4, timeout_sec=3.0)  # CLEAR=4
+        if ok:
+            return True, msg
+
+        # Otherwise CANCEL active goals first, then poll CLEAR until flights_ drains.
+        self.call_mission_control(3, timeout_sec=3.0)  # CANCEL=3
+        deadline = time.monotonic() + timeout_sec
+        last_msg = msg
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            ok, last_msg = self.call_mission_control(4, timeout_sec=3.0)
+            if ok:
+                return True, f"canceled_then_cleared: {last_msg}"
+        return False, f"clear_timeout_after_cancel: {last_msg}"
+
     def set_fault_params(self, robot: str, params: Dict[str, Any]) -> None:
         if not params:
             return
@@ -780,9 +798,11 @@ def run_suite(args: argparse.Namespace) -> int:
                 precheck_info: Dict[str, Any] = {"reset_sim": reset_sim}
 
                 if not args.dry_run and ros_helper is not None:
-                    # 1) Clear previous mission & faults
-                    ok_clr, msg_clr = ros_helper.call_mission_control(4)  # CLEAR=4
+                    # 1) Cancel any lingering goals, clear previous mission & faults
+                    ok_clr, msg_clr = ros_helper.cancel_and_clear_mission(timeout_sec=12.0)
                     precheck_info["mission_clear"] = {"ok": ok_clr, "msg": msg_clr}
+                    if not ok_clr:
+                        print(f"[warn] mission cancel/clear incomplete: {msg_clr}", file=sys.stderr)
                     for r in robot_list:
                         ros_helper.call_trigger(f"/{r}/coop/fault_injector/reset", timeout_sec=2.0)
                         ros_helper.set_fault_params(
@@ -904,12 +924,19 @@ def run_suite(args: argparse.Namespace) -> int:
                         except subprocess.TimeoutExpired:
                             bag_proc.kill()
 
-                    # Clear faults & mission after run
+                    # Clear faults & cancel/clear mission after run
                     for r in robot_list:
                         ros_helper.set_fault_params(
-                            r, {"active": False, "fault_mode": "none", "comms_degrade_enabled": False}
+                            r,
+                            {
+                                "active": False,
+                                "fault_mode": "none",
+                                "comms_degrade_enabled": False,
+                                "trigger_after_sec": -1.0,
+                                "duration_sec": -1.0,
+                            },
                         )
-                    ros_helper.call_mission_control(4, timeout_sec=2.0)
+                    ros_helper.cancel_and_clear_mission(timeout_sec=12.0)
 
                     summary_path = run_dir / "summary.json"
                     if summary_path.is_file():
