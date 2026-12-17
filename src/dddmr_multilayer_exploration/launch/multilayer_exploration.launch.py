@@ -28,6 +28,9 @@ def generate_launch_description():
     global_frame = ParameterValue(LaunchConfiguration('global_frame'), value_type=str)
     cooperative = LaunchConfiguration('cooperative')
     standalone_grid = LaunchConfiguration('standalone_grid')
+    external_goal_assignment = ParameterValue(
+        LaunchConfiguration('external_goal_assignment'), value_type=bool
+    )
     export_path = LaunchConfiguration('export_grid_map_path')
 
     base_frame = ParameterValue([robot, '/base_link'], value_type=str)
@@ -35,8 +38,8 @@ def generate_launch_description():
     pgo_current_lidar = ParameterValue(['/', robot, '/pgo/current_lidar'], value_type=str)
     pgo_base_odom = ParameterValue(['/', robot, '/pgo/base_odom'], value_type=str)
     pgo_map_path = ParameterValue(['/', robot, '/pgo/map_path'], value_type=str)
-    ground_cloud_topic = ParameterValue(['/', robot, '/multilayer_exploration/ground_cloud'], value_type=str)
-    obstacle_cloud_topic = ParameterValue(['/', robot, '/multilayer_exploration/obstacle_cloud'], value_type=str)
+    ground_cloud_topic = ParameterValue(LaunchConfiguration('ground_cloud_topic'), value_type=str)
+    obstacle_cloud_topic = ParameterValue(LaunchConfiguration('obstacle_cloud_topic'), value_type=str)
     frontier_cloud_topic = ParameterValue(['/', robot, '/uncovered_frontier_cloud'], value_type=str)
     way_point_topic = ParameterValue(['/', robot, '/way_point'], value_type=str)
     exploration_finish_topic = ParameterValue(['/', robot, '/exploration_finish'], value_type=str)
@@ -93,7 +96,23 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'global_frame',
             default_value=[robot, '/map_local'],
-            description='Exploration global frame ({robot}/map_local by default, or shared map in M02).',
+            description='Exploration global frame ({robot}/map_local in G0/G1, map in G2/G3 shared-map mode).',
+        ),
+        DeclareLaunchArgument(
+            'ground_cloud_topic',
+            default_value=['/', robot, '/multilayer_exploration/ground_cloud'],
+            description='Ground cloud topic (override to /coop_map/ground_cloud in G2/G3).',
+        ),
+        DeclareLaunchArgument(
+            'obstacle_cloud_topic',
+            default_value=['/', robot, '/multilayer_exploration/obstacle_cloud'],
+            description='Obstacle cloud topic (override to /coop_map/obstacle_cloud in G2/G3).',
+        ),
+        DeclareLaunchArgument(
+            'external_goal_assignment',
+            default_value='false',
+            choices=('false', 'true'),
+            description='When true (G3), delegate frontier selection to coop_frontier_coordinator.',
         ),
         DeclareLaunchArgument(
             'cooperative',
@@ -115,10 +134,7 @@ def generate_launch_description():
             'standalone_grid',
             default_value='false',
             choices=('false', 'true'),
-            description=(
-                'If true, run mapper + grid_global_planner inside exploration launch '
-                '(use when hesai_mapping was started with enable_online_grid:=false).'
-            ),
+            description='Run grid_global_planner inside exploration launch.',
         ),
         DeclareLaunchArgument(
             'use_rviz',
@@ -132,7 +148,7 @@ def generate_launch_description():
         ),
         SetEnvironmentVariable('RCUTILS_COLORIZED_OUTPUT', '1'),
 
-        # 1. Unified Multilayer Submap+Surfel Mapping & Traversable Frontier Explorer
+        # 1. Unified Multilayer Traversable Frontier Explorer
         Node(
             package='multilayer_exploration',
             executable='multilayer_explorer_node',
@@ -149,7 +165,9 @@ def generate_launch_description():
                     'use_sim_time': use_sim,
                     'node_mode': explorer_node_mode,
                     'global_frame': global_frame,
+                    'robot_base_frame': base_frame,
                     'sensor_frame': lidar_frame,
+                    'external_goal_assignment': external_goal_assignment,
                     'lidar_topic': pgo_current_lidar,
                     'odom_topic': pgo_base_odom,
                     'map_path_topic': pgo_map_path,

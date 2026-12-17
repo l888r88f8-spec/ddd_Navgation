@@ -89,6 +89,7 @@ install(TARGETS
 install(PROGRAMS
   scripts/coop_eval_recorder.py
   scripts/coop_eval_batch.py
+  scripts/coop_frontier_coordinator.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

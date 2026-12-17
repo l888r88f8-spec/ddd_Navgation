@@ -29,9 +29,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -161,10 +163,12 @@ public:
     map_qos.reliable();
     map_qos.transient_local();
 
-    if (run_mapper_) {
+    if (run_mapper_ || !robot_base_frame_.empty()) {
       tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
       tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
+    }
 
+    if (run_mapper_) {
       // Publishers for grid_global_planner online_exploration mode & explorer node
       ground_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         ground_cloud_topic_, map_qos);
@@ -189,6 +193,14 @@ public:
         exploration_finish_topic_, map_qos);
       frontier_markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         "~/frontier_markers", rclcpp::QoS(1).reliable());
+      frontier_candidates_pub_ = create_publisher<std_msgs::msg::String>(
+        frontier_candidates_topic_, rclcpp::QoS(5).reliable());
+      if (external_goal_assignment_) {
+        assigned_frontier_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
+          assigned_frontier_topic_, rclcpp::QoS(10).reliable(),
+          std::bind(
+            &MultilayerExplorerNode::onAssignedFrontier, this, std::placeholders::_1));
+      }
 
       // Action client to /p2p_move_base
       p2p_client_ = rclcpp_action::create_client<PToPMoveBase>(this, p2p_action_name_);
@@ -274,8 +286,14 @@ private:
     use_voxel_backend_ = (mapping_backend_ == "voxel");
 
     global_frame_ = declare_parameter<std::string>("global_frame", "map");
+    robot_base_frame_ = declare_parameter<std::string>("robot_base_frame", "");
     sensor_frame_ = declare_parameter<std::string>("sensor_frame", "");
     sensor_height_offset_ = declare_parameter<double>("sensor_height_offset", 0.3075);
+    external_goal_assignment_ = declare_parameter<bool>("external_goal_assignment", false);
+    frontier_candidates_topic_ = declare_parameter<std::string>(
+      "frontier_candidates_topic", "~/frontier_candidates");
+    assigned_frontier_topic_ = declare_parameter<std::string>(
+      "assigned_frontier_topic", "coop/assigned_frontier");
 
     lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/pgo/current_lidar");
     odom_topic_ = declare_parameter<std::string>("odom_topic", "/pgo/base_odom");
@@ -765,6 +783,34 @@ private:
       return;
     }
 
+    // In shared-map cooperative exploration (global_frame_ == "map"), resolve
+    // robot pose directly in global_frame_ via TF so cross-robot loop corrections
+    // in map -> {robot}/map_local are seamlessly reflected.
+    if (tf_buffer_ && !robot_base_frame_.empty()) {
+      try {
+        const auto tf_msg = tf_buffer_->lookupTransform(
+          global_frame_, robot_base_frame_, tf2::TimePointZero);
+        Eigen::Isometry3d tf_iso = Eigen::Isometry3d::Identity();
+        tf_iso.translation() = Eigen::Vector3d(
+          tf_msg.transform.translation.x,
+          tf_msg.transform.translation.y,
+          tf_msg.transform.translation.z);
+        Eigen::Quaterniond q(
+          tf_msg.transform.rotation.w,
+          tf_msg.transform.rotation.x,
+          tf_msg.transform.rotation.y,
+          tf_msg.transform.rotation.z);
+        if (q.squaredNorm() > 1e-12) {
+          q.normalize();
+          tf_iso.linear() = q.toRotationMatrix();
+        }
+        map_from_base = tf_iso;
+        have_odom = true;
+      } catch (const tf2::TransformException &) {
+        // Fall back to base_odom when TF is not yet ready
+      }
+    }
+
     if (!have_odom || !latest_snapshot_ || finished_) {
       return;
     }
@@ -825,10 +871,77 @@ private:
       blacklist_,
       now_mono);
 
-    // Publish frontier visualization cloud & markers.
+    // Publish frontier visualization cloud, markers, and candidate JSON for M03 coordinator.
     frontier_cloud_pub_->publish(
       makePointCloud2(sel.all_frontier_points, global_frame_, now_ros));
     publishFrontierMarkers(sel, now_ros);
+    publishFrontierCandidates(sel, map_from_base, now_ros);
+
+    if (external_goal_assignment_) {
+      std::optional<geometry_msgs::msg::PoseStamped> pending;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (pending_assigned_frontier_.has_value()) {
+          pending = pending_assigned_frontier_;
+          pending_assigned_frontier_.reset();
+        }
+      }
+      if (pending.has_value()) {
+        if (pending->header.frame_id == "__FINISH__") {
+          finished_ = true;
+          std_msgs::msg::Bool done_msg;
+          done_msg.data = true;
+          exploration_finish_pub_->publish(done_msg);
+          if (auto_export_on_finish_ && !export_grid_map_path_.empty()) {
+            std_msgs::msg::String exp_msg;
+            exp_msg.data = export_grid_map_path_;
+            export_grid_map_pub_->publish(exp_msg);
+          }
+          return;
+        }
+        const Eigen::Vector3f goal_pos(
+          static_cast<float>(pending->pose.position.x),
+          static_cast<float>(pending->pose.position.y),
+          static_cast<float>(pending->pose.position.z));
+        const double goal_yaw = std::atan2(
+          2.0 * (pending->pose.orientation.w * pending->pose.orientation.z +
+          pending->pose.orientation.x * pending->pose.orientation.y),
+          1.0 - 2.0 * (pending->pose.orientation.y * pending->pose.orientation.y +
+          pending->pose.orientation.z * pending->pose.orientation.z));
+        const bool same_as_active =
+          active_goal_.has_value() &&
+          (active_goal_->position.head<2>() - goal_pos.head<2>()).norm() < 0.75f &&
+          std::fabs(active_goal_->position.z() - goal_pos.z()) < 0.50f;
+        const bool hold_elapsed =
+          !active_goal_.has_value() ||
+          (now_mono - active_goal_->sent_time_sec) >= min_goal_hold_sec_;
+        if (!same_as_active && hold_elapsed) {
+          FrontierCluster ext_target;
+          ext_target.goal_position = goal_pos;
+          ext_target.centroid = goal_pos;
+          ext_target.goal_yaw = goal_yaw;
+          float best_d = 1.5f;
+          for (const auto & c : sel.clusters) {
+            const float d = (c.goal_position - goal_pos).norm();
+            if (d < best_d) {
+              best_d = d;
+              ext_target.centroid = c.centroid;
+            }
+          }
+          dispatchGoal(ext_target, map_from_base.translation(), now_ros, now_mono);
+        }
+      }
+      if (active_goal_.has_value()) {
+        geometry_msgs::msg::PointStamped wp;
+        wp.header.frame_id = global_frame_;
+        wp.header.stamp = now_ros;
+        wp.point.x = active_goal_->position.x();
+        wp.point.y = active_goal_->position.y();
+        wp.point.z = active_goal_->position.z();
+        way_point_pub_->publish(wp);
+      }
+      return;
+    }
 
     if (!sel.robot_localized_on_terrain || sel.reachable_node_count < 10u) {
       RCLCPP_WARN_THROTTLE(
@@ -955,6 +1068,56 @@ private:
     double last_progress_time_sec{0.0};
     Eigen::Vector3d last_progress_pos{Eigen::Vector3d::Zero()};
   };
+
+  void onAssignedFrontier(const geometry_msgs::msg::PoseStamped::ConstSharedPtr msg)
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    pending_assigned_frontier_ = *msg;
+  }
+
+  void publishFrontierCandidates(
+    const FrontierSelectionResult & sel,
+    const Eigen::Isometry3d & map_from_base,
+    const rclcpp::Time & stamp)
+  {
+    if (!frontier_candidates_pub_ || frontier_candidates_pub_->get_subscription_count() == 0u) {
+      return;
+    }
+    const auto & t = map_from_base.translation();
+    const double yaw = std::atan2(map_from_base.linear()(1, 0), map_from_base.linear()(0, 0));
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(4);
+    oss << "{\"frame_id\":\"" << global_frame_ << "\""
+        << ",\"stamp\":" << stamp.seconds()
+        << ",\"localized\":" << (sel.robot_localized_on_terrain ? "true" : "false")
+        << ",\"reachable_nodes\":" << sel.reachable_node_count
+        << ",\"frontier_nodes\":" << sel.frontier_node_count
+        << ",\"robot_pose\":[" << t.x() << "," << t.y() << "," << t.z() << "," << yaw << "]"
+        << ",\"has_active_goal\":" << (active_goal_.has_value() ? "true" : "false");
+    if (active_goal_.has_value()) {
+      oss << ",\"active_goal\":["
+          << active_goal_->position.x() << ","
+          << active_goal_->position.y() << ","
+          << active_goal_->position.z() << "]";
+    }
+    oss << ",\"clusters\":[";
+    for (std::size_t i = 0; i < sel.clusters.size(); ++i) {
+      const auto & c = sel.clusters[i];
+      if (i > 0) {
+        oss << ",";
+      }
+      oss << "{\"id\":" << c.id
+          << ",\"gain\":" << c.frontier_points.size()
+          << ",\"graph_dist\":" << c.graph_distance_m
+          << ",\"score\":" << c.score
+          << ",\"centroid\":[" << c.centroid.x() << "," << c.centroid.y() << "," << c.centroid.z() << "]"
+          << ",\"goal\":[" << c.goal_position.x() << "," << c.goal_position.y() << "," << c.goal_position.z() << "," << c.goal_yaw << "]}";
+    }
+    oss << "]}";
+    std_msgs::msg::String msg;
+    msg.data = oss.str();
+    frontier_candidates_pub_->publish(msg);
+  }
 
   void blacklistGoal(
     const Eigen::Vector3f & pos,
@@ -1127,8 +1290,12 @@ private:
   std::string mapping_backend_{"voxel"};
   bool use_voxel_backend_{true};
   std::string global_frame_{"map"};
+  std::string robot_base_frame_;
   std::string sensor_frame_;
   double sensor_height_offset_{0.3075};
+  bool external_goal_assignment_{false};
+  std::string frontier_candidates_topic_;
+  std::string assigned_frontier_topic_;
   std::string lidar_topic_;
   std::string odom_topic_;
   std::string map_path_topic_;
@@ -1177,6 +1344,7 @@ private:
   std_msgs::msg::ByteMultiArray::ConstSharedPtr pending_planner_snapshot_;
   bool planner_snapshot_dirty_{false};
 
+  std::optional<geometry_msgs::msg::PoseStamped> pending_assigned_frontier_;
   std::shared_ptr<const grid_global_planner::MapSnapshot> latest_snapshot_;
   std::vector<BlacklistedGoal> blacklist_;
   std::uint64_t active_goal_seq_{0};
@@ -1202,6 +1370,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr exploration_finish_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr export_grid_map_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr frontier_markers_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr frontier_candidates_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr assigned_frontier_sub_;
   rclcpp_action::Client<PToPMoveBase>::SharedPtr p2p_client_;
   rclcpp::TimerBase::SharedPtr explore_timer_;
 };
