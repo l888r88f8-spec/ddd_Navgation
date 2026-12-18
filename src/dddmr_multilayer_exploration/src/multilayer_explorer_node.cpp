@@ -899,6 +899,17 @@ private:
           }
           return;
         }
+        if (pending->header.frame_id == "__IDLE__") {
+          if (active_goal_.has_value()) {
+            RCLCPP_INFO(
+              get_logger(),
+              "Received coordinator __IDLE__ yield signal; cancelling active goal (%.2f, %.2f, %.2f).",
+              active_goal_->position.x(), active_goal_->position.y(), active_goal_->position.z());
+            cancelActiveGoal();
+            active_goal_.reset();
+          }
+          return;
+        }
         const Eigen::Vector3f goal_pos(
           static_cast<float>(pending->pose.position.x),
           static_cast<float>(pending->pose.position.y),

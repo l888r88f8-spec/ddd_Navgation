@@ -34,7 +34,7 @@
       ground_duplicate_tolerance_m: 0.07
       obstacle_blocking_height_m: 0.85
       obstacle_association_radius_m: 0.25
-      min_static_obstacle_points_per_node: 1
+      min_static_obstacle_points_per_node: 2
       min_static_obstacle_z_span_m: 0.0
       continuous_ground:
         enabled: true

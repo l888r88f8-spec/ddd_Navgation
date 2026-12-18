@@ -81,10 +81,11 @@ class UnifiedFrontier:
     centroid: Tuple[float, float, float]
     max_gain: float
     options: Dict[str, CandidateOption] = field(default_factory=dict)
+    verified_exclusive: bool = False
 
     @property
     def is_exclusive(self) -> bool:
-        return len(self.options) == 1
+        return len(self.options) == 1 and self.verified_exclusive
 
 
 class CoopFrontierCoordinator(Node):
@@ -96,19 +97,33 @@ class CoopFrontierCoordinator(Node):
         )
         self.global_frame: str = str(self.declare_parameter("global_frame", "map").value)
         self.rate_hz: float = max(0.2, float(self.declare_parameter("rate_hz", 1.5).value))
-        self.dedup_radius_m: float = float(self.declare_parameter("dedup_radius_m", 2.0).value)
-        self.dedup_dz_m: float = float(self.declare_parameter("dedup_dz_m", 0.50).value)
-        self.w_gain: float = float(self.declare_parameter("w_gain", 2.0).value)
-        self.w_dist: float = float(self.declare_parameter("w_dist", 0.25).value)
+        self.dedup_radius_m: float = float(self.declare_parameter("dedup_radius_m", 2.4).value)
+        self.dedup_dz_m: float = float(self.declare_parameter("dedup_dz_m", 0.60).value)
+        self.same_layer_dz_m: float = float(self.declare_parameter("same_layer_dz_m", 0.80).value)
+        self.exclusive_verify_radius_m: float = float(
+            self.declare_parameter("exclusive_verify_radius_m", 4.5).value
+        )
+        self.min_separation_m: float = float(self.declare_parameter("min_separation_m", 9.0).value)
+        self.sensor_discount_radius_m: float = float(
+            self.declare_parameter("sensor_discount_radius_m", 9.0).value
+        )
+        self.voronoi_margin_m: float = float(self.declare_parameter("voronoi_margin_m", 2.0).value)
+        self.w_voronoi: float = float(self.declare_parameter("w_voronoi", 0.30).value)
+        self.w_peer_prox: float = float(self.declare_parameter("w_peer_prox", 3.0).value)
+        self.pool_cell_xy_m: float = max(1.0, float(self.declare_parameter("pool_cell_xy_m", 6.0).value))
+        self.pool_cell_z_m: float = max(0.5, float(self.declare_parameter("pool_cell_z_m", 1.5).value))
+        self.max_candidate_pool: int = max(8, int(self.declare_parameter("max_candidate_pool", 24).value))
+        self.w_gain: float = float(self.declare_parameter("w_gain", 2.2).value)
+        self.w_dist: float = float(self.declare_parameter("w_dist", 0.22).value)
         self.w_turn_diff: float = float(self.declare_parameter("w_turn_diff", 0.25).value)
-        self.w_turn_ack: float = float(self.declare_parameter("w_turn_ack", 1.40).value)
+        self.w_turn_ack: float = float(self.declare_parameter("w_turn_ack", 1.00).value)
         self.ack_reorient_penalty: float = float(
-            self.declare_parameter("ack_reorient_penalty", 1.50).value
+            self.declare_parameter("ack_reorient_penalty", 1.00).value
         )
         self.w_exclusive: float = float(self.declare_parameter("w_exclusive", 3.50).value)
-        self.w_overlap: float = float(self.declare_parameter("w_overlap", 4.00).value)
-        self.sep_sigma_m: float = max(0.5, float(self.declare_parameter("sep_sigma_m", 5.0).value))
-        self.hysteresis_bonus: float = float(self.declare_parameter("hysteresis_bonus", 1.20).value)
+        self.w_overlap: float = float(self.declare_parameter("w_overlap", 10.0).value)
+        self.sep_sigma_m: float = max(1.0, float(self.declare_parameter("sep_sigma_m", 10.0).value))
+        self.hysteresis_bonus: float = float(self.declare_parameter("hysteresis_bonus", 2.50).value)
         self.finish_empty_cycles: int = int(self.declare_parameter("finish_empty_cycles", 8).value)
         self.coverage_radius_m: float = float(self.declare_parameter("coverage_radius_m", 5.0).value)
         self.coverage_cell_m: float = float(self.declare_parameter("coverage_cell_m", 0.50).value)
@@ -215,6 +230,9 @@ class CoopFrontierCoordinator(Node):
 
     def _deduplicate_frontiers(self, now_wall: float) -> List[UnifiedFrontier]:
         unified: List[UnifiedFrontier] = []
+        active_robots: Set[str] = set()
+        per_robot_opts: Dict[str, List[CandidateOption]] = {}
+
         for r in self.robots:
             if r not in self.latest_candidates:
                 continue
@@ -223,6 +241,8 @@ class CoopFrontierCoordinator(Node):
             payload = self.latest_candidates[r]
             if not payload.get("localized", False):
                 continue
+            active_robots.add(r)
+            opts: List[CandidateOption] = []
             for c in payload.get("clusters", []):
                 cent = c.get("centroid", [0.0, 0.0, 0.0])
                 goal = c.get("goal", [0.0, 0.0, 0.0, 0.0])
@@ -235,6 +255,7 @@ class CoopFrontierCoordinator(Node):
                     centroid=(float(cent[0]), float(cent[1]), float(cent[2])),
                     goal=(float(goal[0]), float(goal[1]), float(goal[2]), float(goal[3])),
                 )
+                opts.append(opt)
                 # Merge with existing unified frontier if within dedup_radius_m on same layer
                 matched: Optional[UnifiedFrontier] = None
                 best_d = self.dedup_radius_m
@@ -264,7 +285,58 @@ class CoopFrontierCoordinator(Node):
                             options={r: opt},
                         )
                     )
+            per_robot_opts[r] = opts
+
+        # Two-stage exclusive verification: only mark a frontier as genuinely exclusive
+        # (e.g. steep ramp or narrow passage) when at least one peer is active & localized
+        # AND that peer has no reachable frontier on the same layer within exclusive_verify_radius_m.
+        if len(active_robots) >= 2:
+            for uf in unified:
+                if len(uf.options) != 1:
+                    uf.verified_exclusive = False
+                    continue
+                owner = next(iter(uf.options))
+                peer_has_nearby = False
+                for peer in active_robots:
+                    if peer == owner:
+                        continue
+                    for p_opt in per_robot_opts.get(peer, ()):
+                        if abs(p_opt.centroid[2] - uf.centroid[2]) > self.same_layer_dz_m:
+                            continue
+                        d_cent = math.hypot(
+                            p_opt.centroid[0] - uf.centroid[0],
+                            p_opt.centroid[1] - uf.centroid[1],
+                        )
+                        d_goal = math.hypot(
+                            p_opt.goal[0] - uf.options[owner].goal[0],
+                            p_opt.goal[1] - uf.options[owner].goal[1],
+                        )
+                        if min(d_cent, d_goal) <= self.exclusive_verify_radius_m:
+                            peer_has_nearby = True
+                            break
+                    if peer_has_nearby:
+                        break
+                uf.verified_exclusive = not peer_has_nearby
         return unified
+
+    def _is_committed_goal(self, robot: str, opt: CandidateOption) -> bool:
+        payload = self.latest_candidates.get(robot, {})
+        if payload.get("has_active_goal", False):
+            ag = payload.get("active_goal")
+            if isinstance(ag, list) and len(ag) >= 3:
+                if (
+                    math.hypot(opt.goal[0] - float(ag[0]), opt.goal[1] - float(ag[1])) <= 2.5
+                    and abs(opt.goal[2] - float(ag[2])) <= self.same_layer_dz_m
+                ):
+                    return True
+        prev = self.last_assigned_goal.get(robot)
+        if prev is not None:
+            if (
+                math.hypot(opt.goal[0] - prev[0], opt.goal[1] - prev[1]) <= 2.5
+                and abs(opt.goal[2] - prev[2]) <= self.same_layer_dz_m
+            ):
+                return True
+        return False
 
     def _single_utility(self, robot: str, uf: UnifiedFrontier) -> float:
         opt = uf.options[robot]
@@ -280,18 +352,109 @@ class CoopFrontierCoordinator(Node):
         else:
             turn_cost = self.w_turn_diff * dtheta
 
+        # Sensor-coverage gain discount & proximity penalty near an active peer on the same layer
+        # (skip for genuinely exclusive heterogeneous frontiers such as steep ramps).
+        eff_gain = max(0.0, opt.gain)
+        peer_prox_pen = 0.0
+        if not uf.is_exclusive and self.sensor_discount_radius_m > 0.5:
+            for peer in self.robots:
+                if peer == robot or peer not in self.latest_candidates:
+                    continue
+                ppose = self.latest_candidates[peer].get("robot_pose")
+                if not isinstance(ppose, list) or len(ppose) < 3:
+                    continue
+                if abs(opt.goal[2] - float(ppose[2])) > self.same_layer_dz_m:
+                    continue
+                d_peer = math.hypot(opt.goal[0] - float(ppose[0]), opt.goal[1] - float(ppose[1]))
+                if d_peer < self.sensor_discount_radius_m:
+                    overlap_frac = 1.0 - (d_peer / self.sensor_discount_radius_m)
+                    eff_gain *= max(0.15, 1.0 - 0.85 * overlap_frac)
+                    peer_prox_pen += self.w_peer_prox * overlap_frac
+
+        # Graph-distance Voronoi preference for shared frontiers: discourage stealing territory
+        # that is significantly closer (in navigable graph distance) to the peer robot.
+        voronoi_pen = 0.0
+        if len(uf.options) >= 2 and self.w_voronoi > 0.0:
+            peer_dists = [o.graph_dist for r_name, o in uf.options.items() if r_name != robot]
+            if peer_dists:
+                dist_disadvantage = opt.graph_dist - min(peer_dists)
+                if dist_disadvantage > self.voronoi_margin_m:
+                    voronoi_pen = self.w_voronoi * min(
+                        dist_disadvantage - self.voronoi_margin_m, 15.0
+                    )
+
         util = (
-            self.w_gain * math.log1p(max(0.0, opt.gain))
+            self.w_gain * math.log1p(eff_gain)
             - self.w_dist * opt.graph_dist
             - turn_cost
+            - peer_prox_pen
+            - voronoi_pen
             + (self.w_exclusive if uf.is_exclusive else 0.0)
         )
 
-        prev = self.last_assigned_goal.get(robot)
-        if prev is not None:
-            if math.hypot(opt.goal[0] - prev[0], opt.goal[1] - prev[1]) <= 2.2:
-                util += self.hysteresis_bonus
+        if self._is_committed_goal(robot, opt):
+            util += self.hysteresis_bonus
         return util
+
+    def _select_candidate_pool(
+        self,
+        robot: str,
+        cands: List[UnifiedFrontier],
+        utilities: Dict[int, float],
+    ) -> List[UnifiedFrontier]:
+        if len(cands) <= self.max_candidate_pool:
+            return sorted(cands, key=lambda u: utilities[u.uid], reverse=True)
+
+        selected: Dict[int, UnifiedFrontier] = {}
+
+        # 1) Always retain committed active goal and verified exclusive heterogeneous frontiers.
+        for uf in cands:
+            if uf.is_exclusive or self._is_committed_goal(robot, uf.options[robot]):
+                selected[uf.uid] = uf
+
+        # 2) Retain spatial representatives across coarse 3D regions so distant large unexplored
+        #    zones are never crowded out by many tiny local frontiers.
+        buckets: Dict[Tuple[int, int, int], UnifiedFrontier] = {}
+        for uf in cands:
+            cx, cy, cz = uf.centroid
+            key = (
+                int(math.floor(cx / self.pool_cell_xy_m)),
+                int(math.floor(cy / self.pool_cell_xy_m)),
+                int(math.floor(cz / self.pool_cell_z_m)),
+            )
+            cur = buckets.get(key)
+            if cur is None or (uf.max_gain, utilities[uf.uid]) > (cur.max_gain, utilities[cur.uid]):
+                buckets[key] = uf
+
+        spatial_reps = sorted(
+            buckets.values(),
+            key=lambda u: (u.max_gain, utilities[u.uid]),
+            reverse=True,
+        )
+        spatial_budget = max(8, (self.max_candidate_pool * 2) // 3)
+        for uf in spatial_reps:
+            if len(selected) >= spatial_budget:
+                break
+            selected[uf.uid] = uf
+
+        # 3) Fill remaining slots by highest single-robot utility.
+        for uf in sorted(cands, key=lambda u: utilities[u.uid], reverse=True):
+            if len(selected) >= self.max_candidate_pool:
+                break
+            selected[uf.uid] = uf
+
+        return sorted(selected.values(), key=lambda u: utilities[u.uid], reverse=True)
+
+    def _pair_separation(
+        self, r0: str, f0: UnifiedFrontier, r1: str, f1: UnifiedFrontier
+    ) -> Tuple[bool, float]:
+        g0 = f0.options[r0].goal
+        g1 = f1.options[r1].goal
+        dz = min(abs(g0[2] - g1[2]), abs(f0.centroid[2] - f1.centroid[2]))
+        same_layer = dz <= self.same_layer_dz_m
+        d_goal = math.hypot(g0[0] - g1[0], g0[1] - g1[1])
+        d_cent = math.hypot(f0.centroid[0] - f1.centroid[0], f0.centroid[1] - f1.centroid[1])
+        return same_layer, min(d_goal, d_cent)
 
     def _solve_joint_assignment(
         self, unified: List[UnifiedFrontier]
@@ -306,14 +469,13 @@ class CoopFrontierCoordinator(Node):
             return {r0: best}
 
         r0, r1 = self.robots[0], self.robots[1]
-        c0 = [uf for uf in unified if r0 in uf.options]
-        c1 = [uf for uf in unified if r1 in uf.options]
+        c0_all = [uf for uf in unified if r0 in uf.options]
+        c1_all = [uf for uf in unified if r1 in uf.options]
 
-        # Precompute individual utilities and cap candidate pools to top-16 for fast O(N^2) exact search
-        u0 = {uf.uid: self._single_utility(r0, uf) for uf in c0}
-        u1 = {uf.uid: self._single_utility(r1, uf) for uf in c1}
-        c0 = sorted(c0, key=lambda u: u0[u.uid], reverse=True)[:16]
-        c1 = sorted(c1, key=lambda u: u1[u.uid], reverse=True)[:16]
+        u0 = {uf.uid: self._single_utility(r0, uf) for uf in c0_all}
+        u1 = {uf.uid: self._single_utility(r1, uf) for uf in c1_all}
+        c0 = self._select_candidate_pool(r0, c0_all, u0)
+        c1 = self._select_candidate_pool(r1, c1_all, u1)
 
         if not c0 and not c1:
             return {r0: None, r1: None}
@@ -322,29 +484,41 @@ class CoopFrontierCoordinator(Node):
         if not c1:
             return {r0: c0[0], r1: None}
 
-        best_val = -1e18
-        best_pair: Tuple[Optional[UnifiedFrontier], Optional[UnifiedFrontier]] = (None, None)
+        # Two-stage joint optimization:
+        #   Stage 1 (preferred): enforce hard same-layer spatial separation >= min_separation_m
+        #     (different layers, e.g. ramp top vs ground floor, are naturally separated).
+        #   Stage 2 (endgame yield): if no pair satisfies min_separation_m (only one small
+        #     corner/narrow corridor remains), assign only the higher-utility robot to finish it
+        #     and let the peer yield (None -> __IDLE__) instead of deadlocking head-on.
+        best_sep_val = -1e18
+        best_sep_pair: Tuple[Optional[UnifiedFrontier], Optional[UnifiedFrontier]] = (None, None)
         inv_2s2 = 1.0 / (2.0 * self.sep_sigma_m * self.sep_sigma_m)
 
         for f0 in c0:
             for f1 in c1:
                 if f0.uid == f1.uid:
                     continue
-                d2 = (f0.centroid[0] - f1.centroid[0]) ** 2 + (f0.centroid[1] - f1.centroid[1]) ** 2
-                overlap_pen = self.w_overlap * math.exp(-d2 * inv_2s2)
+                same_layer, d_xy = self._pair_separation(r0, f0, r1, f1)
+                if same_layer and d_xy < self.min_separation_m:
+                    continue
+                overlap_pen = (
+                    self.w_overlap * math.exp(-(d_xy * d_xy) * inv_2s2) if same_layer else 0.0
+                )
                 val = u0[f0.uid] + u1[f1.uid] - overlap_pen
-                if val > best_val:
-                    best_val = val
-                    best_pair = (f0, f1)
+                if val > best_sep_val:
+                    best_sep_val = val
+                    best_sep_pair = (f0, f1)
 
-        # Edge case: only 1 shared frontier exists in the entire map -> assign to the higher-utility robot
-        if best_pair == (None, None):
-            only = c0[0]
-            if u0[only.uid] >= u1[only.uid]:
-                return {r0: only, r1: None}
-            return {r0: None, r1: only}
+        if best_sep_pair != (None, None):
+            return {r0: best_sep_pair[0], r1: best_sep_pair[1]}
 
-        return {r0: best_pair[0], r1: best_pair[1]}
+        # Endgame single-robot finish: pick the single best robot-frontier assignment so the
+        # other robot yields cleanly instead of crowding into the same narrow corridor.
+        best_f0 = c0[0]
+        best_f1 = c1[0]
+        if u0[best_f0.uid] >= u1[best_f1.uid]:
+            return {r0: best_f0, r1: None}
+        return {r0: None, r1: best_f1}
 
     def _coverage_stats(self) -> Dict[str, float]:
         cell_area = self.coverage_cell_m * self.coverage_cell_m
@@ -379,6 +553,13 @@ class CoopFrontierCoordinator(Node):
         self.assign_pubs[robot].publish(msg)
         self.last_assigned_goal[robot] = (opt.goal[0], opt.goal[1], opt.goal[2])
         self.ever_assigned = True
+
+    def _publish_idle(self, robot: str) -> None:
+        msg = PoseStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = "__IDLE__"
+        self.assign_pubs[robot].publish(msg)
+        self.last_assigned_goal[robot] = None
 
     def _publish_finish(self) -> None:
         stamp = self.get_clock().now().to_msg()
@@ -476,6 +657,12 @@ class CoopFrontierCoordinator(Node):
                 for r, uf in assignments.items():
                     if uf is not None:
                         self._publish_assignment(r, uf)
+                    else:
+                        has_active = bool(
+                            self.latest_candidates.get(r, {}).get("has_active_goal", False)
+                        )
+                        if has_active or self.last_assigned_goal.get(r) is not None:
+                            self._publish_idle(r)
 
         self._publish_markers(unified, assignments)
 
