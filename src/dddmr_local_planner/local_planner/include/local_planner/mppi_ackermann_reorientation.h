@@ -85,6 +85,7 @@ public:
     BrakeToForward,
     Forward,
     BrakeToReverse,
+    CorridorReverse,
   };
 
   void setConfig(const MppiAckermannReorientationConfig & config);
@@ -106,6 +107,16 @@ private:
     double min_clearance = 0.0;
   };
 
+  struct CorridorReverseProbe
+  {
+    bool valid = false;
+    int turn_sign = 0;
+    double kappa = 0.0;
+    double free_arc = 0.0;
+    double min_clearance = 0.0;
+    double score = -1.0;
+  };
+
   double maxCurvature(const MppiConfig & mppi_config, double target_speed) const;
   ArcProbeResult probeArc(
     const MppiAckermannReorientationInput & input,
@@ -113,6 +124,12 @@ private:
     int turn_sign,
     double kappa,
     double max_probe_arc) const;
+  CorridorReverseProbe probeCorridorReverse(
+    const MppiAckermannReorientationInput & input,
+    double rev_kappa,
+    double max_probe_arc,
+    int prev_turn_sign,
+    double prev_kappa) const;
 
   void beginLeg(Phase next_phase, const MppiAckermannReorientationInput & input);
   void beginBrake(Phase brake_phase, const MppiAckermannReorientationInput & input);
@@ -152,6 +169,10 @@ private:
   double prev_robot_yaw_{0.0};
   bool has_prev_pose_{false};
   int leg_switches_{0};
+  bool pending_corridor_reverse_{false};
+  int corridor_reverse_entries_{0};
+  int corridor_turn_sign_{0};
+  double corridor_kappa_{0.0};
   MppiControl last_command_{};
 };
 

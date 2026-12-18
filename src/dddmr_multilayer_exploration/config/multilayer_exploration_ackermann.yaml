@@ -4,6 +4,8 @@
   ros__parameters:
     sensor_height_offset: 0.384
     goal_reached_radius_m: 0.90
+    goal_stall_sec: 28.0
+    min_goal_hold_sec: 5.0
 
     polar:
       base_contact_height: 0.296
@@ -35,8 +37,8 @@
       continuous_ground_max_inlier_residual_m: 0.10
 
     frontier:
-      min_obstacle_clearance_m: 0.55
-      wall_adjacency_clearance_m: 0.45
+      min_obstacle_clearance_m: 0.65
+      wall_adjacency_clearance_m: 0.50
       stand_off_distance_m: 0.80
       heading_weight: 0.80
       min_goal_distance_m: 0.85

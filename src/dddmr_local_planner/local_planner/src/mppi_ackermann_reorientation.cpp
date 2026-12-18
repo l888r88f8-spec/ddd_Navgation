@@ -14,6 +14,10 @@ constexpr double kProbeStepArcM = 0.08;
 constexpr double kStopSpeedThreshold = 0.05;
 constexpr double kMaxBrakeDurationSec = 0.90;
 constexpr double kSymmetricHeadingThresholdRad = 2.62;  // ~150 deg
+constexpr double kCorridorProbeArcM = 2.80;
+constexpr double kMinCorridorEscapeArcM = 0.80;
+constexpr double kMaxCorridorReverseArcM = 12.0;
+constexpr int kMaxCorridorReverseEntries = 2;
 
 double normalizeAngle(const double value)
 {
@@ -40,6 +44,8 @@ const char * MppiAckermannReorientation::phaseToString(const Phase phase)
       return "forward";
     case Phase::BrakeToReverse:
       return "brake_to_reverse";
+    case Phase::CorridorReverse:
+      return "corridor_reverse";
   }
   return "unknown";
 }
@@ -83,6 +89,10 @@ void MppiAckermannReorientation::reset()
   leg_yaw_rotated_ = 0.0;
   has_prev_pose_ = false;
   leg_switches_ = 0;
+  pending_corridor_reverse_ = false;
+  corridor_reverse_entries_ = 0;
+  corridor_turn_sign_ = 0;
+  corridor_kappa_ = 0.0;
   last_command_ = MppiControl{};
 }
 
@@ -110,7 +120,7 @@ MppiAckermannReorientation::ArcProbeResult MppiAckermannReorientation::probeArc(
   result.free_arc = 0.0;
   result.min_clearance = std::numeric_limits<double>::infinity();
   if(!input.pose_clearance_checker || max_probe_arc <= 0.0 ||
-     (vx_sign != 1 && vx_sign != -1) || (turn_sign != 1 && turn_sign != -1))
+     (vx_sign != 1 && vx_sign != -1) || (turn_sign < -1 || turn_sign > 1))
   {
     result.min_clearance = 0.0;
     return result;
@@ -156,6 +166,60 @@ MppiAckermannReorientation::ArcProbeResult MppiAckermannReorientation::probeArc(
   return result;
 }
 
+MppiAckermannReorientation::CorridorReverseProbe
+MppiAckermannReorientation::probeCorridorReverse(
+  const MppiAckermannReorientationInput & input,
+  const double rev_kappa,
+  const double max_probe_arc,
+  const int prev_turn_sign,
+  const double prev_kappa) const
+{
+  CorridorReverseProbe best;
+  if(!input.pose_clearance_checker || max_probe_arc <= 0.0){
+    return best;
+  }
+
+  struct Candidate
+  {
+    int turn_sign;
+    double frac;
+  };
+  constexpr Candidate kCandidates[] = {
+    {0, 0.0},
+    {+1, 0.18},
+    {-1, 0.18},
+    {+1, 0.35},
+    {-1, 0.35},
+    {+1, 0.55},
+    {-1, 0.55},
+  };
+
+  for(const auto & cand : kCandidates){
+    const double cand_kappa = cand.frac * rev_kappa;
+    const ArcProbeResult p = probeArc(input, -1, cand.turn_sign, cand_kappa, max_probe_arc);
+    if(p.free_arc < config_.min_leg_free_arc){
+      continue;
+    }
+    const double straight_bonus = (cand.turn_sign == 0) ? 0.08 : (cand.frac <= 0.20 ? 0.04 : 0.0);
+    const double continuity_bonus =
+      (cand.turn_sign == prev_turn_sign && std::fabs(cand_kappa - prev_kappa) < 0.05) ? 0.06 : 0.0;
+    const double score =
+      std::min(p.free_arc, 2.5) +
+      0.90 * std::min(p.min_clearance, 1.0) +
+      straight_bonus +
+      continuity_bonus;
+    if(!best.valid || score > best.score){
+      best.valid = true;
+      best.turn_sign = cand.turn_sign;
+      best.kappa = cand_kappa;
+      best.free_arc = p.free_arc;
+      best.min_clearance = p.min_clearance;
+      best.score = score;
+    }
+  }
+  return best;
+}
+
 void MppiAckermannReorientation::beginLeg(
   const Phase next_phase,
   const MppiAckermannReorientationInput & input)
@@ -185,6 +249,10 @@ void MppiAckermannReorientation::abortWithCooldown(
 {
   phase_ = Phase::Inactive;
   turn_sign_ = 0;
+  pending_corridor_reverse_ = false;
+  corridor_reverse_entries_ = 0;
+  corridor_turn_sign_ = 0;
+  corridor_kappa_ = 0.0;
   has_prev_pose_ = false;
   cooldown_until_sec_ = now_sec + config_.cooldown_sec;
   if(out != nullptr){
@@ -202,6 +270,10 @@ void MppiAckermannReorientation::finishSuccessfully(
 {
   phase_ = Phase::Inactive;
   turn_sign_ = 0;
+  pending_corridor_reverse_ = false;
+  corridor_reverse_entries_ = 0;
+  corridor_turn_sign_ = 0;
+  corridor_kappa_ = 0.0;
   has_prev_pose_ = false;
   cooldown_until_sec_ = -1.0;
   if(out != nullptr){
@@ -474,6 +546,29 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
       }
     }
 
+    // Tight-corridor detection: if both full-lock reverse and full-lock forward
+    // arcs are severely cramped (or completely blocked), prefer backing straight /
+    // gently out of the corridor to find turnaround space instead of failing or
+    // oscillating against corridor walls.
+    const double best_rev_full = std::max(rev_pos.free_arc, rev_neg.free_arc);
+    const double best_fwd_full = std::max(fwd_pos.free_arc, fwd_neg.free_arc);
+    const bool corridor_tight = (best_rev_full < 1.45 && best_fwd_full < 1.75);
+    CorridorReverseProbe corridor_probe;
+    if(!selected || corridor_tight){
+      corridor_probe = probeCorridorReverse(input, rev_kappa, kCorridorProbeArcM, 0, 0.0);
+      const bool corridor_fallback = !selected && corridor_probe.valid;
+      const bool corridor_proactive =
+        corridor_tight && corridor_probe.valid &&
+        corridor_probe.free_arc >= std::max(config_.min_leg_free_arc, 1.40) &&
+        corridor_probe.free_arc > (best_rev_full + 0.45);
+      if(corridor_fallback || corridor_proactive){
+        selected = true;
+        initial_phase = Phase::CorridorReverse;
+        chosen_sign = preferred_sign;
+        chosen_three_point = true;
+      }
+    }
+
     if(!selected){
       return out;
     }
@@ -482,11 +577,27 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
     three_point_mode_ = chosen_three_point;
     start_time_sec_ = input.now_sec;
     leg_switches_ = 0;
+    pending_corridor_reverse_ = false;
+    corridor_reverse_entries_ = 0;
+    corridor_turn_sign_ = 0;
+    corridor_kappa_ = 0.0;
     last_command_ = input.measured_speed;
 
     // If vehicle is currently moving in the opposite longitudinal direction,
     // brake cleanly to zero first before engaging the chosen leg.
-    if(initial_phase == Phase::Reverse && input.measured_speed.vx > kStopSpeedThreshold){
+    if(initial_phase == Phase::CorridorReverse){
+      corridor_reverse_entries_ = 1;
+      corridor_turn_sign_ = corridor_probe.turn_sign;
+      corridor_kappa_ = corridor_probe.kappa;
+      if(input.measured_speed.vx > kStopSpeedThreshold){
+        pending_corridor_reverse_ = true;
+        beginBrake(Phase::BrakeToReverse, input);
+      }
+      else{
+        beginLeg(Phase::CorridorReverse, input);
+      }
+    }
+    else if(initial_phase == Phase::Reverse && input.measured_speed.vx > kStopSpeedThreshold){
       beginBrake(Phase::BrakeToReverse, input);
     }
     else if(initial_phase == Phase::Forward && input.measured_speed.vx < -kStopSpeedThreshold){
@@ -543,10 +654,111 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
   const double active_fwd_speed = three_point_mode_ ? eff_forward_speed : eff_uturn_speed;
   const double rev_kappa = maxCurvature(input.mppi_config, eff_reverse_speed);
   const double fwd_kappa = maxCurvature(input.mppi_config, active_fwd_speed);
+  const double uturn_kappa = maxCurvature(input.mppi_config, eff_uturn_speed);
+  const int preferred_sign = heading_err >= 0.0 ? 1 : -1;
 
   std::string tick_reason = "executing";
 
-  if(phase_ == Phase::Reverse){
+  if(phase_ == Phase::CorridorReverse){
+    const double speed_mag = std::max(
+      std::fabs(input.measured_speed.vx), std::fabs(last_command_.vx));
+    const double stop_dist = (speed_mag * speed_mag) / (2.0 * ax_max) + 0.28;
+    const CorridorReverseProbe corridor_probe = probeCorridorReverse(
+      input, rev_kappa, kCorridorProbeArcM, corridor_turn_sign_, corridor_kappa_);
+
+    bool transitioned = false;
+    if(leg_arc_traveled_ >= kMinCorridorEscapeArcM){
+      const ArcProbeResult rev_pos = probeArc(input, -1, +1, rev_kappa, config_.max_reverse_leg_arc);
+      const ArcProbeResult rev_neg = probeArc(input, -1, -1, rev_kappa, config_.max_reverse_leg_arc);
+      const ArcProbeResult fwd_pos = probeArc(input, +1, +1, uturn_kappa, 4.5);
+      const ArcProbeResult fwd_neg = probeArc(input, +1, -1, uturn_kappa, 4.5);
+      const double best_rev = std::max(rev_pos.free_arc, rev_neg.free_arc);
+      const double best_fwd = std::max(fwd_pos.free_arc, fwd_neg.free_arc);
+      const bool turnaround_space_found =
+        (best_rev >= 1.60 && best_fwd >= 1.60) ||
+        (best_rev >= 1.85) ||
+        (best_fwd >= 2.40);
+
+      if(turnaround_space_found){
+        if(best_rev >= 1.60){
+          int chosen_sign = preferred_sign;
+          const ArcProbeResult & pref_rev = preferred_sign > 0 ? rev_pos : rev_neg;
+          if(abs_heading_err >= kSymmetricHeadingThresholdRad || pref_rev.free_arc < 1.60){
+            const double pos_score =
+              std::min(rev_pos.free_arc, config_.max_reverse_leg_arc) +
+              0.45 * std::min(rev_pos.min_clearance, 1.5) +
+              (preferred_sign > 0 ? 0.12 : 0.0);
+            const double neg_score =
+              std::min(rev_neg.free_arc, config_.max_reverse_leg_arc) +
+              0.45 * std::min(rev_neg.min_clearance, 1.5) +
+              (preferred_sign < 0 ? 0.12 : 0.0);
+            chosen_sign = pos_score >= neg_score ? +1 : -1;
+          }
+          turn_sign_ = chosen_sign;
+          three_point_mode_ = true;
+          leg_switches_ = 0;
+          beginLeg(Phase::Reverse, input);
+          tick_reason = "corridor_exit_to_reverse_turn";
+          transitioned = true;
+        }
+        else{
+          int chosen_sign = preferred_sign;
+          const ArcProbeResult & pref_fwd = preferred_sign > 0 ? fwd_pos : fwd_neg;
+          if(abs_heading_err >= kSymmetricHeadingThresholdRad || pref_fwd.free_arc < 1.50){
+            chosen_sign = fwd_pos.free_arc >= fwd_neg.free_arc ? +1 : -1;
+          }
+          turn_sign_ = chosen_sign;
+          three_point_mode_ = false;
+          leg_switches_ = 0;
+          beginBrake(Phase::BrakeToForward, input);
+          tick_reason = "corridor_exit_to_uturn";
+          transitioned = true;
+        }
+      }
+    }
+
+    if(!transitioned){
+      const bool obstacle_behind = !corridor_probe.valid || corridor_probe.free_arc <= stop_dist;
+      const bool arc_limit_hit = leg_arc_traveled_ >= kMaxCorridorReverseArcM;
+      const bool corridor_stalled =
+        (input.now_sec - leg_start_time_sec_) >= 3.0 &&
+        leg_arc_traveled_ < 0.25;
+
+      if(obstacle_behind || arc_limit_hit || corridor_stalled){
+        const ArcProbeResult fwd_pos = probeArc(input, +1, +1, fwd_kappa, 2.5);
+        const ArcProbeResult fwd_neg = probeArc(input, +1, -1, fwd_kappa, 2.5);
+        const double best_fwd = std::max(fwd_pos.free_arc, fwd_neg.free_arc);
+        if(best_fwd >= config_.min_leg_free_arc){
+          const ArcProbeResult & pref_fwd = preferred_sign > 0 ? fwd_pos : fwd_neg;
+          turn_sign_ = (pref_fwd.free_arc >= config_.min_leg_free_arc &&
+                        abs_heading_err < kSymmetricHeadingThresholdRad) ?
+            preferred_sign : (fwd_pos.free_arc >= fwd_neg.free_arc ? +1 : -1);
+          three_point_mode_ = true;
+          tick_reason = obstacle_behind ? "corridor_reverse_obstacle_switch_forward" :
+            (corridor_stalled ? "corridor_reverse_stall_switch_forward" :
+            "corridor_reverse_arc_limit");
+          beginBrake(Phase::BrakeToForward, input);
+          if(!corridor_probe.valid || corridor_probe.free_arc <= 0.12){
+            last_command_ = MppiControl{0.0, 0.0};
+          }
+        }
+        else{
+          abortWithCooldown(
+            input.now_sec,
+            obstacle_behind ? "corridor_reverse_blocked" :
+            (corridor_stalled ? "corridor_reverse_stalled" : "corridor_reverse_arc_limit"),
+            &out);
+          return out;
+        }
+      }
+      else{
+        corridor_turn_sign_ = corridor_probe.turn_sign;
+        corridor_kappa_ = corridor_probe.kappa;
+        tick_reason = "corridor_reversing";
+      }
+    }
+  }
+  else if(phase_ == Phase::Reverse){
     const double speed_mag = std::max(
       std::fabs(input.measured_speed.vx), std::fabs(last_command_.vx));
     const double stop_dist = (speed_mag * speed_mag) / (2.0 * ax_max) + 0.28;
@@ -615,36 +827,92 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
         finishSuccessfully("aligned_after_brake", &out);
         return out;
       }
-      ++leg_switches_;
-      if(leg_switches_ > config_.max_leg_switches){
-        abortWithCooldown(input.now_sec, "max_leg_switches", &out);
-        return out;
-      }
 
-      const Phase desired_next =
-        (phase_ == Phase::BrakeToForward) ? Phase::Forward : Phase::Reverse;
-      const int next_vx_sign = (desired_next == Phase::Forward) ? +1 : -1;
-      const double next_kappa = (desired_next == Phase::Forward) ? fwd_kappa : rev_kappa;
-      const double next_probe_dist = (desired_next == Phase::Forward) ? 2.5 : config_.max_reverse_leg_arc;
-
-      // Re-check turn sign if we somehow overshot past 180 or current side is blocked.
-      const ArcProbeResult same_side = probeArc(
-        input, next_vx_sign, turn_sign_, next_kappa, next_probe_dist);
-      if(same_side.free_arc >= config_.min_leg_free_arc){
-        beginLeg(desired_next, input);
-        tick_reason = "switch_leg";
-      }
-      else{
-        const ArcProbeResult opp_side = probeArc(
-          input, next_vx_sign, -turn_sign_, next_kappa, next_probe_dist);
-        if(opp_side.free_arc >= config_.min_leg_free_arc){
-          turn_sign_ = -turn_sign_;
-          beginLeg(desired_next, input);
-          tick_reason = "switch_leg_flip_side";
+      if(phase_ == Phase::BrakeToReverse && pending_corridor_reverse_){
+        pending_corridor_reverse_ = false;
+        const CorridorReverseProbe corridor_probe = probeCorridorReverse(
+          input, rev_kappa, kCorridorProbeArcM, corridor_turn_sign_, corridor_kappa_);
+        if(corridor_probe.valid){
+          corridor_turn_sign_ = corridor_probe.turn_sign;
+          corridor_kappa_ = corridor_probe.kappa;
+          beginLeg(Phase::CorridorReverse, input);
+          tick_reason = "start_corridor_reverse";
         }
         else{
-          abortWithCooldown(input.now_sec, "next_leg_blocked", &out);
+          abortWithCooldown(input.now_sec, "corridor_reverse_blocked", &out);
           return out;
+        }
+      }
+      else{
+        auto tryEnterCorridorReverse = [&](const double min_arc, const char * reason_label) -> bool {
+          if(corridor_reverse_entries_ >= kMaxCorridorReverseEntries){
+            return false;
+          }
+          const CorridorReverseProbe corridor_probe = probeCorridorReverse(
+            input, rev_kappa, kCorridorProbeArcM, 0, 0.0);
+          if(!corridor_probe.valid || corridor_probe.free_arc < min_arc){
+            return false;
+          }
+          ++corridor_reverse_entries_;
+          corridor_turn_sign_ = corridor_probe.turn_sign;
+          corridor_kappa_ = corridor_probe.kappa;
+          beginLeg(Phase::CorridorReverse, input);
+          tick_reason = reason_label;
+          return true;
+        };
+
+        ++leg_switches_;
+        if(leg_switches_ > config_.max_leg_switches){
+          if(!tryEnterCorridorReverse(
+               std::max(config_.min_leg_free_arc, 0.80), "max_switches_corridor_reverse"))
+          {
+            abortWithCooldown(input.now_sec, "max_leg_switches", &out);
+            return out;
+          }
+        }
+        else{
+          const Phase desired_next =
+            (phase_ == Phase::BrakeToForward) ? Phase::Forward : Phase::Reverse;
+          const int next_vx_sign = (desired_next == Phase::Forward) ? +1 : -1;
+          const double next_kappa = (desired_next == Phase::Forward) ? fwd_kappa : rev_kappa;
+          const double next_probe_dist = (desired_next == Phase::Forward) ? 2.5 : config_.max_reverse_leg_arc;
+
+          // Re-check turn sign if we somehow overshot past 180 or current side is blocked.
+          const ArcProbeResult same_side = probeArc(
+            input, next_vx_sign, turn_sign_, next_kappa, next_probe_dist);
+          if(same_side.free_arc >= config_.min_leg_free_arc){
+            beginLeg(desired_next, input);
+            tick_reason = "switch_leg";
+          }
+          else{
+            const ArcProbeResult opp_side = probeArc(
+              input, next_vx_sign, -turn_sign_, next_kappa, next_probe_dist);
+            // Only flip turn_sign immediately when the opposite side does not
+            // rotate away from the target heading (near 180 deg or after overshoot).
+            const bool opp_direction_sensible =
+              abs_heading_err >= kSymmetricHeadingThresholdRad ||
+              (-turn_sign_) == preferred_sign;
+            if(opp_side.free_arc >= config_.min_leg_free_arc && opp_direction_sensible){
+              turn_sign_ = -turn_sign_;
+              beginLeg(desired_next, input);
+              tick_reason = "switch_leg_flip_side";
+            }
+            else if(tryEnterCorridorReverse(
+                      config_.min_leg_free_arc, "next_leg_blocked_corridor_reverse"))
+            {
+              // Back out straight/gently to find open turnaround space instead of
+              // turning the wrong way or aborting in a narrow corridor.
+            }
+            else if(opp_side.free_arc >= config_.min_leg_free_arc){
+              turn_sign_ = -turn_sign_;
+              beginLeg(desired_next, input);
+              tick_reason = "switch_leg_flip_side";
+            }
+            else{
+              abortWithCooldown(input.now_sec, "next_leg_blocked", &out);
+              return out;
+            }
+          }
         }
       }
     }
@@ -653,9 +921,15 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
   // Compute control command for the current phase.
   double target_vx = 0.0;
   double active_kappa = fwd_kappa;
+  int active_turn_sign = turn_sign_;
   if(phase_ == Phase::Reverse){
     target_vx = -eff_reverse_speed;
     active_kappa = rev_kappa;
+  }
+  else if(phase_ == Phase::CorridorReverse){
+    target_vx = -eff_reverse_speed;
+    active_kappa = corridor_kappa_;
+    active_turn_sign = corridor_turn_sign_;
   }
   else if(phase_ == Phase::Forward){
     target_vx = active_fwd_speed;
@@ -667,7 +941,8 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
   }
   else if(phase_ == Phase::BrakeToReverse){
     target_vx = 0.0;
-    active_kappa = fwd_kappa;
+    active_kappa = pending_corridor_reverse_ ? corridor_kappa_ : fwd_kappa;
+    active_turn_sign = pending_corridor_reverse_ ? corridor_turn_sign_ : turn_sign_;
   }
 
   // Ramp continuously from last_command_ rather than snapping back to lagged
@@ -676,7 +951,7 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
     last_command_,
     target_vx,
     active_kappa,
-    turn_sign_,
+    active_turn_sign,
     input.mppi_config.controller_period,
     input.mppi_config);
   last_command_ = cmd;
@@ -685,10 +960,10 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
   out.has_valid_control = true;
   out.command = cmd;
   out.predicted_sequence = buildPredictedSequence(
-    cmd, target_vx, active_kappa, turn_sign_, input.mppi_config, input.measured_speed);
+    cmd, target_vx, active_kappa, active_turn_sign, input.mppi_config, input.measured_speed);
   out.phase_name = phaseToString(phase_);
   out.reason = tick_reason;
-  out.turn_sign = turn_sign_;
+  out.turn_sign = active_turn_sign;
   out.three_point_mode = three_point_mode_;
   return out;
 }

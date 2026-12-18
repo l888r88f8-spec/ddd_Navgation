@@ -104,6 +104,15 @@ class CoopFrontierCoordinator(Node):
             self.declare_parameter("exclusive_verify_radius_m", 4.5).value
         )
         self.min_separation_m: float = float(self.declare_parameter("min_separation_m", 9.0).value)
+        self.enable_goal_locking: bool = bool(
+            self.declare_parameter("enable_goal_locking", True).value
+        )
+        self.goal_lock_radius_m: float = float(
+            self.declare_parameter("goal_lock_radius_m", 3.5).value
+        )
+        self.lock_conflict_separation_m: float = float(
+            self.declare_parameter("lock_conflict_separation_m", 6.0).value
+        )
         self.sensor_discount_radius_m: float = float(
             self.declare_parameter("sensor_discount_radius_m", 9.0).value
         )
@@ -456,17 +465,49 @@ class CoopFrontierCoordinator(Node):
         d_cent = math.hypot(f0.centroid[0] - f1.centroid[0], f0.centroid[1] - f1.centroid[1])
         return same_layer, min(d_goal, d_cent)
 
+    def _find_locked_frontier(
+        self, robot: str, cands: List[UnifiedFrontier]
+    ) -> Optional[UnifiedFrontier]:
+        if not self.enable_goal_locking or not cands:
+            return None
+        payload = self.latest_candidates.get(robot, {})
+        if not payload.get("has_active_goal", False):
+            return None
+        ag = payload.get("active_goal")
+        if not isinstance(ag, list) or len(ag) < 3:
+            return None
+        ax, ay, az = float(ag[0]), float(ag[1]), float(ag[2])
+        best_uf: Optional[UnifiedFrontier] = None
+        best_d = self.goal_lock_radius_m
+        for uf in cands:
+            opt = uf.options[robot]
+            dz = min(abs(opt.goal[2] - az), abs(uf.centroid[2] - az))
+            if dz > self.same_layer_dz_m:
+                continue
+            d_goal = math.hypot(opt.goal[0] - ax, opt.goal[1] - ay)
+            d_cent = math.hypot(uf.centroid[0] - ax, uf.centroid[1] - ay)
+            d = min(d_goal, d_cent)
+            if d <= best_d:
+                best_d = d
+                best_uf = uf
+        return best_uf
+
     def _solve_joint_assignment(
         self, unified: List[UnifiedFrontier]
-    ) -> Dict[str, Optional[UnifiedFrontier]]:
+    ) -> Tuple[Dict[str, Optional[UnifiedFrontier]], Set[str]]:
+        locked_robots: Set[str] = set()
         if not unified:
-            return {r: None for r in self.robots}
+            return {r: None for r in self.robots}, locked_robots
 
         if len(self.robots) == 1:
             r0 = self.robots[0]
             cands = [uf for uf in unified if r0 in uf.options]
+            locked0 = self._find_locked_frontier(r0, cands)
+            if locked0 is not None:
+                locked_robots.add(r0)
+                return {r0: locked0}, locked_robots
             best = max(cands, key=lambda u: self._single_utility(r0, u)) if cands else None
-            return {r0: best}
+            return {r0: best}, locked_robots
 
         r0, r1 = self.robots[0], self.robots[1]
         c0_all = [uf for uf in unified if r0 in uf.options]
@@ -478,13 +519,67 @@ class CoopFrontierCoordinator(Node):
         c1 = self._select_candidate_pool(r1, c1_all, u1)
 
         if not c0 and not c1:
-            return {r0: None, r1: None}
+            return {r0: None, r1: None}, locked_robots
         if not c0:
-            return {r0: None, r1: c1[0]}
+            l1 = self._find_locked_frontier(r1, c1_all)
+            if l1 is not None:
+                locked_robots.add(r1)
+                return {r0: None, r1: l1}, locked_robots
+            return {r0: None, r1: c1[0]}, locked_robots
         if not c1:
-            return {r0: c0[0], r1: None}
+            l0 = self._find_locked_frontier(r0, c0_all)
+            if l0 is not None:
+                locked_robots.add(r0)
+                return {r0: l0, r1: None}, locked_robots
+            return {r0: c0[0], r1: None}, locked_robots
 
-        # Two-stage joint optimization:
+        # Event-driven goal locking: keep a robot locked to its active frontier as long as
+        # unexplored frontier cells remain within goal_lock_radius_m, preventing mid-transit
+        # direction ping-pong. Only unlock if the frontier is swept clear, reached, stalled,
+        # or both robots' locked goals conflict in the same small area.
+        lock0 = self._find_locked_frontier(r0, c0_all)
+        lock1 = self._find_locked_frontier(r1, c1_all)
+        if lock0 is not None and lock1 is not None:
+            same_layer, d_xy = self._pair_separation(r0, lock0, r1, lock1)
+            if lock0.uid == lock1.uid or (same_layer and d_xy < self.lock_conflict_separation_m):
+                # Conflict in same area: keep the closer robot locked, unlock the peer to re-route.
+                if lock0.options[r0].graph_dist <= lock1.options[r1].graph_dist:
+                    lock1 = None
+                else:
+                    lock0 = None
+            else:
+                locked_robots.update((r0, r1))
+                return {r0: lock0, r1: lock1}, locked_robots
+
+        inv_2s2 = 1.0 / (2.0 * self.sep_sigma_m * self.sep_sigma_m)
+
+        # If exactly one robot is locked, optimize the free robot against the locked target
+        # (requiring hard same-layer separation >= min_separation_m; otherwise free robot yields).
+        if lock0 is not None or lock1 is not None:
+            r_lock, f_lock = (r0, lock0) if lock0 is not None else (r1, lock1)
+            r_free = r1 if lock0 is not None else r0
+            c_free = c1 if lock0 is not None else c0
+            u_free = u1 if lock0 is not None else u0
+            locked_robots.add(r_lock)
+
+            best_free: Optional[UnifiedFrontier] = None
+            best_free_val = -1e18
+            for f_cand in c_free:
+                if f_cand.uid == f_lock.uid:
+                    continue
+                same_layer, d_xy = self._pair_separation(r_lock, f_lock, r_free, f_cand)
+                if same_layer and d_xy < self.min_separation_m:
+                    continue
+                overlap_pen = (
+                    self.w_overlap * math.exp(-(d_xy * d_xy) * inv_2s2) if same_layer else 0.0
+                )
+                val = u_free[f_cand.uid] - overlap_pen
+                if val > best_free_val:
+                    best_free_val = val
+                    best_free = f_cand
+            return {r_lock: f_lock, r_free: best_free}, locked_robots
+
+        # Two-stage joint optimization (both robots unlocked):
         #   Stage 1 (preferred): enforce hard same-layer spatial separation >= min_separation_m
         #     (different layers, e.g. ramp top vs ground floor, are naturally separated).
         #   Stage 2 (endgame yield): if no pair satisfies min_separation_m (only one small
@@ -492,7 +587,6 @@ class CoopFrontierCoordinator(Node):
         #     and let the peer yield (None -> __IDLE__) instead of deadlocking head-on.
         best_sep_val = -1e18
         best_sep_pair: Tuple[Optional[UnifiedFrontier], Optional[UnifiedFrontier]] = (None, None)
-        inv_2s2 = 1.0 / (2.0 * self.sep_sigma_m * self.sep_sigma_m)
 
         for f0 in c0:
             for f1 in c1:
@@ -510,15 +604,15 @@ class CoopFrontierCoordinator(Node):
                     best_sep_pair = (f0, f1)
 
         if best_sep_pair != (None, None):
-            return {r0: best_sep_pair[0], r1: best_sep_pair[1]}
+            return {r0: best_sep_pair[0], r1: best_sep_pair[1]}, locked_robots
 
         # Endgame single-robot finish: pick the single best robot-frontier assignment so the
         # other robot yields cleanly instead of crowding into the same narrow corridor.
         best_f0 = c0[0]
         best_f1 = c1[0]
         if u0[best_f0.uid] >= u1[best_f1.uid]:
-            return {r0: best_f0, r1: None}
-        return {r0: None, r1: best_f1}
+            return {r0: best_f0, r1: None}, locked_robots
+        return {r0: None, r1: best_f1}, locked_robots
 
     def _coverage_stats(self) -> Dict[str, float]:
         cell_area = self.coverage_cell_m * self.coverage_cell_m
@@ -653,10 +747,17 @@ class CoopFrontierCoordinator(Node):
                             self.get_logger().info(f"Auto-freeze map: ok={ok}, msg={msg}")
             else:
                 self.empty_cycles = 0
-                assignments = self._solve_joint_assignment(unified)
+                assignments, locked_robots = self._solve_joint_assignment(unified)
                 for r, uf in assignments.items():
                     if uf is not None:
-                        self._publish_assignment(r, uf)
+                        if r in locked_robots:
+                            # Keep robot tracking its active goal smoothly without jittery micro-replanning.
+                            ag = self.latest_candidates.get(r, {}).get("active_goal")
+                            if isinstance(ag, list) and len(ag) >= 3:
+                                self.last_assigned_goal[r] = (float(ag[0]), float(ag[1]), float(ag[2]))
+                            self.ever_assigned = True
+                        else:
+                            self._publish_assignment(r, uf)
                     else:
                         has_active = bool(
                             self.latest_candidates.get(r, {}).get("has_active_goal", False)
