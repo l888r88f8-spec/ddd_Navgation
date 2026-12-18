@@ -680,7 +680,8 @@ MppiAckermannReorientationResult MppiAckermannReorientation::update(
         (best_fwd >= 2.40);
 
       if(turnaround_space_found){
-        if(best_rev >= 1.60){
+        const bool prefer_uturn_exit = !config_.prefer_three_point && best_fwd >= 2.20;
+        if(!prefer_uturn_exit && best_rev >= 1.60){
           int chosen_sign = preferred_sign;
           const ArcProbeResult & pref_rev = preferred_sign > 0 ? rev_pos : rev_neg;
           if(abs_heading_err >= kSymmetricHeadingThresholdRad || pref_rev.free_arc < 1.60){

@@ -61,7 +61,7 @@
       curvature_min_speed: 0.65
       reorientation:
         enabled: true
-        prefer_three_point: true
+        prefer_three_point: false
         enter_heading_error_rad: 1.48
         exit_heading_error_rad: 0.60
         reverse_handoff_heading_rad: 1.35
